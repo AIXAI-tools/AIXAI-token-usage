@@ -7,9 +7,16 @@ import { $, dict, esc, zhTW } from "./util";
 import { overviewHtml } from "./views/overview";
 import type { PlanView } from "./views/planTypes";
 import { creditsHtml, ct, readForm, type CreditFormState, type CreditKind } from "./views/credits";
+import { connectGCredits, fetchGCreditsView, gcreditsMainHtml, openGCreditsBilling, openGCreditsCredits, type GCreditsView } from "./views/gcredits";
 
 type PlanCfg = { model_usage: boolean };
-type Deps = { getView: () => string; fit: () => void };
+type Deps = {
+  getView: () => string;
+  fit: () => void;
+  openSettings?: () => Promise<void>;
+  getGCredits?: () => GCreditsView | null;
+  setGCredits?: (v: GCreditsView | null) => void;
+};
 
 let planView: PlanView | null = null;
 let cfg: PlanCfg = { model_usage: true };
@@ -85,6 +92,7 @@ function resolveRemindersOpen(todos: PlanView["todos"]): boolean {
 }
 let form: CreditFormState = {};
 let usedPick: string | null = null;
+let gcExpanded = false;
 let deps: Deps;
 
 const zh = () => dict === zhTW;
@@ -95,13 +103,18 @@ function paintMain() {
   const groups = $("groups");
   if (!planView || deps.getView() !== "main" || groups.querySelector(".plan-root")) return;
   const remindersOpen = resolveRemindersOpen(planView.todos ?? []);
-  groups.innerHTML = `<div class="plan-root">${overviewHtml(planView, expanded, collapsed, remindersOpen)}</div>`;
+  const gcreditsBlock = gcreditsMainHtml(deps.getGCredits?.() ?? null, gcExpanded);
+  groups.innerHTML = `<div class="plan-root">${overviewHtml(planView, expanded, collapsed, remindersOpen, gcreditsBlock)}</div>`;
   deps.fit();
 }
 
 function repaintMain() {
   $("groups").querySelector(".plan-root")?.remove();
   paintMain();
+}
+
+export function repaintPlanMain() {
+  if (deps) repaintMain();
 }
 
 // ---- 設定頁 ----
@@ -223,6 +236,29 @@ function onMainClick(e: Event) {
   } else if (act === "open-url") {
     e.preventDefault();
     void invoke("open_usage_page", { url: el.dataset.id }).catch(() => {});
+    return;
+  } else if (act === "gc-toggle") {
+    gcExpanded = !gcExpanded;
+  } else if (act === "gc-open-billing") {
+    openGCreditsBilling();
+    return;
+  } else if (act === "gc-open-credits") {
+    e.preventDefault();
+    openGCreditsCredits();
+    return;
+  } else if (act === "gc-open-settings") {
+    e.preventDefault();
+    void deps.openSettings?.();
+    return;
+  } else if (act === "gc-reconnect") {
+    e.preventDefault();
+    void connectGCredits().then(async (res) => {
+      if (res.ok) {
+        const v = await fetchGCreditsView();
+        if (v) deps.setGCredits?.(v);
+        repaintMain();
+      }
+    });
     return;
   } else return;
   repaintMain();

@@ -337,4 +337,38 @@ mod tests {
         let v = json!({"num_turns":0,"usage":{"total_tokens":0},"command":{"data":{"groups":[]}}});
         assert_eq!(parse_usage(&v).unwrap_err().key, "no_data");
     }
+
+    fn sample_two_groups() -> Value {
+        json!({"conversation_id":"","status":"SUCCESS","num_turns":0,
+          "usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0},
+          "command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon), Gemini 3.8 Flash","buckets":[
+              {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":"2026-11-30T04:44:28Z"},
+              {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"2026-11-24T10:07:00Z"}]},
+            {"name":"Claude and GPT","description":"Models within this group: Claude Opus, Claude Sonnet, GPT-OSS","buckets":[
+              {"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-11-30T17:24:42Z"},
+              {"id":"3p-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2026-11-24T10:07:00Z"}]}]}}})
+    }
+
+    #[test]
+    fn parses_two_groups_without_argon() {
+        let w = parse_usage(&sample_two_groups()).unwrap();
+        assert_eq!(w.len(), 4);
+        assert!(!w.iter().any(|x| x.group.as_deref() == Some("Gemini 4 Argon")));
+        let gemini_models = "4 Neon, 4 Carbon, 4 Argon, 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon), 3.8 Flash";
+        assert_eq!(w[0].label.kind, "five_hour");
+        assert_eq!(w[0].group.as_deref(), Some("Gemini"));
+        assert_eq!(w[0].group_models.as_deref(), Some(gemini_models));
+        assert_eq!(w[1].label.kind, "weekly");
+        assert_eq!(w[1].group.as_deref(), Some("Gemini"));
+        assert_eq!(w[1].group_models.as_deref(), Some(gemini_models));
+        assert_eq!(w[2].label.kind, "five_hour");
+        assert_eq!(w[2].group.as_deref(), Some("Claude and GPT"));
+        assert_eq!(w[2].group_models.as_deref(), Some("Opus 5.5, Sonnet 5.5, GPT-OSS 120B"));
+        assert!(!w[2].disabled);
+        assert_eq!(w[3].label.kind, "weekly");
+        assert_eq!(w[3].group.as_deref(), Some("Claude and GPT"));
+        assert_eq!(w[3].group_models.as_deref(), Some("Opus 5.5, Sonnet 5.5, GPT-OSS 120B"));
+        assert!(!w[3].disabled);
+    }
 }

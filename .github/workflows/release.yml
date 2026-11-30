@@ -21,6 +21,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
       - name: Build NSIS installer
+        # Google 抵免額：桌面版 OAuth 用戶端在編譯時以 option_env! 帶入（沒設定時該功能顯示未啟用）
+        env:
+          AITOKEN_GOOGLE_CLIENT_ID: ${{ secrets.AITOKEN_GOOGLE_CLIENT_ID }}
+          AITOKEN_GOOGLE_CLIENT_SECRET: ${{ secrets.AITOKEN_GOOGLE_CLIENT_SECRET }}
         run: npm run tauri build
       - name: Prepare assets and SHA256
         shell: pwsh

@@ -12,6 +12,53 @@ use tauri::{AppHandle, LogicalSize, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 #[derive(Serialize)]
+pub(crate) struct GCreditsConnectResult {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct GCreditsDisconnectResult { ok: bool }
+
+#[tauri::command]
+pub(crate) async fn gcredits_connect(app: AppHandle) -> GCreditsConnectResult {
+    let result = tauri::async_runtime::spawn_blocking(move || crate::gauth::connect(&app)).await;
+    let error = match result {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error),
+        Err(_) => Some("Google 連結作業失敗".into()),
+    };
+    GCreditsConnectResult { ok: error.is_none(), error }
+}
+
+#[tauri::command]
+pub(crate) async fn gcredits_disconnect() -> GCreditsDisconnectResult {
+    let ok = matches!(tauri::async_runtime::spawn_blocking(crate::gauth::disconnect).await, Ok(Ok(())));
+    GCreditsDisconnectResult { ok }
+}
+
+#[tauri::command]
+pub(crate) fn gcredits_view(app: AppHandle) -> crate::gcredits::GCreditsView {
+    crate::gcredits::view(&app)
+}
+
+#[tauri::command]
+pub(crate) async fn gcredits_sync_now(app: AppHandle) -> crate::gcredits::GCreditsView {
+    let fallback = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::gcredits::sync(&app)).await
+        .unwrap_or_else(|_| crate::gcredits::view(&fallback))
+}
+
+#[tauri::command]
+pub(crate) fn gcredits_open_setup() -> bool { crate::gauth::open_setup() }
+
+#[tauri::command]
+pub(crate) fn gcredits_open_billing() -> bool { crate::gauth::open_billing() }
+#[tauri::command]
+pub(crate) fn gcredits_open_credits() -> bool { crate::gauth::open_credits() }
+
+#[derive(Serialize)]
 pub(crate) struct AccountDto {
     key: String,
     platform: String,

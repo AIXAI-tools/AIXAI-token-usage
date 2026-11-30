@@ -28,7 +28,8 @@ import { getClaudeStatusline, getTerminalLine } from "./views/claudeStatus";
 import { dismissModelChange, getModelWatch, reportModelChange, type ModelWatchState } from "./views/modelWatch";
 import { bindFeatureEvents, type FeatureState } from "./featureEvents";
 import { createPanel, hasDraft } from "./panel";
-import { startPlan } from "./planFeature";
+import { repaintPlanMain, startPlan } from "./planFeature";
+import { fetchGCreditsView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
 
 applyLang(dict === zhTW);
 let showUsed = load<boolean>("showUsed", false);
@@ -51,6 +52,8 @@ let repChecking = false;
 let mwReportPending = false;
 // Claude 狀態列、新模型偵測的狀態（事件在 featureEvents.ts）
 const ext: FeatureState = { claudeStatus: null, csInstalling: null, csFailed: null, modelWatch: null, mwChecking: false, term: null };
+let gcreditsView: GCreditsView | null = null;
+let gcUi: GCreditsUiState = { connecting: false, syncing: false, error: null };
 
 async function openUpdate() {
   upd = await invoke<UpdateState>("get_update_state").catch(() => upd);
@@ -123,7 +126,7 @@ function renderSettings() {
   const claudeSources = Object.fromEntries(
     snapshot.providers.filter((p) => p.id === "claude").map((p) => [p.key, { source: p.source, as_of: p.as_of }]),
   );
-  renderSettingsView({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, claudeSources });
+  renderSettingsView({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, claudeSources, gcredits: gcreditsView, gcUi });
 }
 
 async function loadHint() {
@@ -137,6 +140,7 @@ async function openSettings() {
     loadHint(),
     getClaudeStatusline().then((cs) => { if (cs) ext.claudeStatus = cs; }),
     getTerminalLine().then((tl) => { if (tl) ext.term = tl; }),
+    fetchGCreditsView().then((v) => { if (v) gcreditsView = v; }),
   ]);
   view = "settings";
   $("view-settings").innerHTML = ""; // 重新打開時從最上面開始（不沿用上次的捲動位置）
@@ -204,7 +208,7 @@ bindMainEvents({
 });
 
 bindSettingsEvents(
-  () => ({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext }),
+  () => ({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, gcredits: gcreditsView, gcUi }),
   {
     setSettings: (s) => { settings = s; },
     setAddPlatform: (p) => { addPlatform = p; },
@@ -213,6 +217,8 @@ bindSettingsEvents(
     closeSettings,
     openUpdate,
     openReport,
+    setGCredits: (v) => { gcreditsView = v; },
+    setGCUi: (u) => { gcUi = { ...gcUi, ...u }; },
     fit,
   },
 );
@@ -300,6 +306,18 @@ void syncSettings().then(async () => {
   else if (sv0 === "reports") await openReports();
 });
 // 額度規劃：新版面板、計畫分頁、設定頁的重置券（planFeature.ts）
-startPlan({ getView: () => view, fit });
+startPlan({
+  getView: () => view,
+  fit,
+  openSettings,
+  getGCredits: () => gcreditsView,
+  setGCredits: (v) => { gcreditsView = v; },
+});
+void fetchGCreditsView().then((v) => {
+  if (!v) return;
+  gcreditsView = v;
+  if (view === "main") repaintPlanMain();
+  else if (view === "settings") renderSettings();
+});
 // 重置倒數每 30 秒重畫一次（不重新查詢）
 setInterval(() => { if (view === "main") render(); }, 30_000);

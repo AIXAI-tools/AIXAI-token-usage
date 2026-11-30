@@ -1,0 +1,90 @@
+{
+  "_note": "TASK-031 §0 真實樣本（2026-11-30 Claude 從 BigQuery 預覽抄錄，去識別化）。billing_account_id、project、credits 的 UUID 段已換成假值，結構、字串格式、數字照原樣。只列 TASK-031 會用到的欄位。第 3 列是同表的非 Gemini 列（對照用：credits 為空、應被篩掉）。",
+  "rows": [
+    {
+      "billing_account_id": "000000-AAAAAA-BBBBBB",
+      "service": { "id": "AEFD-7695-64FA", "description": "Gemini API" },
+      "sku": { "id": "5904-BFA2-5FD5", "description": "Generate content output token count gemini 3.5 flash lite text" },
+      "usage_start_time": "2026-11-29T15:00:00Z",
+      "usage_end_time": "2026-11-29T16:00:00Z",
+      "project": { "id": "gen-lang-client-0000000000", "number": "000000000000", "name": "Default Gemini Project" },
+      "labels": [
+        { "key": "goog-cloud-wallet", "value": "ais" },
+        { "key": "goog-generativelanguage-model", "value": "gemini35flashlite" }
+      ],
+      "location": { "location": "global", "country": null, "region": null },
+      "price": { "effective_price": 81.0525, "tier_start_amount": 0, "unit": "count", "pricing_unit_quantity": 1000000 },
+      "transaction_type": "GOOGLE",
+      "seller_name": "Google",
+      "export_time": "2026-11-29T19:58:10.030055Z",
+      "cost": 0.000162,
+      "currency": "TWD",
+      "currency_conversion_rate": 32.4209999,
+      "usage": { "amount": 2.0, "unit": "requests", "amount_in_pricing_units": 2.0, "pricing_unit": "count" },
+      "credits": [
+        {
+          "name": "11111111-2222-4333-8444-555555555555-CREDIT_TYPE_MONTHLY-66666666-7777-4888-9999-aaaaaaaaaaaa",
+          "amount": -0.000162,
+          "full_name": "Google Developer Program premium benefit - CREDIT_TYPE_MONTHLY",
+          "id": "11111111-2222-4333-8444-555555555555-CREDIT_TYPE_MONTHLY-66666666-7777-4888-9999-aaaaaaaaaaaa",
+          "type": "PROMOTION"
+        }
+      ],
+      "invoice": { "month": "202611", "publisher_type": "GOOGLE" },
+      "cost_type": "regular"
+    },
+    {
+      "billing_account_id": "000000-AAAAAA-BBBBBB",
+      "service": { "id": "AEFD-7695-64FA", "description": "Gemini API" },
+      "sku": { "id": "7207-AF1D-C15D", "description": "Generate content input token count gemini 3.5 flash lite text" },
+      "usage_start_time": "2026-11-29T15:00:00Z",
+      "usage_end_time": "2026-11-29T16:00:00Z",
+      "project": { "id": "gen-lang-client-0000000000", "number": "000000000000", "name": "Default Gemini Project" },
+      "labels": [
+        { "key": "goog-cloud-wallet", "value": "ais" },
+        { "key": "goog-generativelanguage-model", "value": "gemini35flashlite" }
+      ],
+      "location": { "location": "global", "country": null, "region": null },
+      "price": { "effective_price": 9.7263, "tier_start_amount": 0, "unit": "count", "pricing_unit_quantity": 1000000 },
+      "transaction_type": "GOOGLE",
+      "seller_name": "Google",
+      "export_time": "2026-11-29T19:58:10.030055Z",
+      "cost": 0.000136,
+      "currency": "TWD",
+      "currency_conversion_rate": 32.4209999,
+      "usage": { "amount": 14.0, "unit": "requests", "amount_in_pricing_units": 14.0, "pricing_unit": "count" },
+      "credits": [
+        {
+          "name": "11111111-2222-4333-8444-555555555555-CREDIT_TYPE_MONTHLY-66666666-7777-4888-9999-aaaaaaaaaaaa",
+          "amount": -0.000136,
+          "full_name": "Google Developer Program premium benefit - CREDIT_TYPE_MONTHLY",
+          "id": "11111111-2222-4333-8444-555555555555-CREDIT_TYPE_MONTHLY-66666666-7777-4888-9999-aaaaaaaaaaaa",
+          "type": "PROMOTION"
+        }
+      ],
+      "invoice": { "month": "202611", "publisher_type": "GOOGLE" },
+      "cost_type": "regular"
+    },
+    {
+      "billing_account_id": "000000-AAAAAA-BBBBBB",
+      "service": { "id": "5490-F7B7-8DF6", "description": "Cloud Logging" },
+      "sku": { "id": "143F-A1B0-E0BE", "description": "Log Storage cost" },
+      "usage_start_time": "2026-11-29T07:00:00Z",
+      "usage_end_time": "2026-11-29T08:00:00Z",
+      "project": { "id": "gen-lang-client-0000000000", "number": "000000000000", "name": "Default Gemini Project" },
+      "labels": [],
+      "location": { "location": "us", "country": "US", "region": null },
+      "price": { "effective_price": 0, "tier_start_amount": 0, "unit": "gibibyte", "pricing_unit_quantity": 1 },
+      "transaction_type": "GOOGLE",
+      "seller_name": "Google",
+      "export_time": "2026-11-29T19:58:10.030055Z",
+      "cost": 0.0,
+      "currency": "TWD",
+      "currency_conversion_rate": 32.4209999,
+      "usage": { "amount": 26222.0, "unit": "bytes", "amount_in_pricing_units": 2.4421e-05, "pricing_unit": "gibibyte" },
+      "credits": [],
+      "invoice": { "month": "202611", "publisher_type": "GOOGLE" },
+      "cost_type": "regular"
+    }
+  ]
+}

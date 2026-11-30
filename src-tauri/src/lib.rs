@@ -8,7 +8,11 @@ mod codex;
 mod commands;
 mod config;
 mod credits;
+mod credstore;
+pub mod gauth;
 mod feedback;
+mod gbilling;
+mod gcredits;
 mod history;
 mod model;
 mod models;
@@ -74,6 +78,13 @@ pub fn run() {
             commands::detect_accounts,
             commands::add_account_hint,
             commands::open_powershell_login,
+            commands::gcredits_connect,
+            commands::gcredits_disconnect,
+            commands::gcredits_view,
+            commands::gcredits_sync_now,
+            commands::gcredits_open_setup,
+            commands::gcredits_open_billing,
+            commands::gcredits_open_credits,
             updater::get_update_state,
             updater::check_update_cmd,
             updater::install_update_cmd,

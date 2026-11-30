@@ -1,0 +1,35 @@
+.gc-row { display: grid; grid-template-columns: 92px minmax(40px, 1fr) 96px; align-items: center; gap: 8px; font-size: 12px; }
+.gc-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc-track { display: block; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.gc-track > span { display: block; height: 100%; border-radius: 99px; background: var(--blue); }
+.gc-val { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gc-val b { color: var(--text); font-weight: 600; }
+.gc-use { color: var(--muted); font-size: 11px; margin: -3px 0 0; padding-left: 100px; line-height: 1.35; overflow-wrap: break-word; }
+.gc-use b { color: var(--text); font-weight: 600; }
+.gc-use a { color: var(--blue); text-decoration: none; }
+.gc-use a:hover { text-decoration: underline; }
+/* 收合時的一行：超出就省略號，不換行 */
+.gc-one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc-g { color: #34a853; font-weight: 600; }
+.gc-r { color: var(--red); }
+.gc-o { color: var(--orange-text); }
+.gc-grants { font-size: 11px; color: var(--muted); padding-left: 100px; display: grid; grid-template-columns: auto 1fr auto; gap: 1px 10px; font-variant-numeric: tabular-nums; }
+.gc-grants > span { min-width: 0; }
+.gc-grants > span:last-child { text-align: right; white-space: nowrap; }
+.gc-btns { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 100px; }
+.gc-btn { height: 22px; padding: 0 8px; font-size: 11px; }
+
+/* 設定頁：連結 Google 帳單 */
+.gc-steps { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.gc-step { display: grid; grid-template-columns: 22px 1fr; gap: 6px; align-items: start; }
+.gc-step > div { min-width: 0; }
+.gc-step-n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; background: var(--btn); border: 1px solid var(--btn-line); color: var(--muted); }
+.gc-step.ok .gc-step-n { background: var(--tag-ok-bg); border-color: #34a853; color: var(--tag-ok-fg); }
+.gc-step.now .gc-step-n { background: var(--tag-info-bg); border-color: var(--blue); color: var(--tag-info-fg); font-weight: 600; }
+.gc-step-d { color: var(--muted); font-size: 11px; line-height: 1.35; overflow-wrap: break-word; }
+.gc-step-act { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.gc-hint { font-size: 11px; color: var(--muted); }
+.gc-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+/* 同步狀態列：上次同步時間＋結果（TASK-031C） */
+.gc-status { font-size: 11px; color: var(--muted); line-height: 1.35; overflow-wrap: break-word; }
+.gc-status:empty { display: none; }

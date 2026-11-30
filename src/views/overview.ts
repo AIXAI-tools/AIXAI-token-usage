@@ -413,11 +413,12 @@ export function overviewHtml(
   view: PlanView,
   expandedId: string | null,
   collapsed: ReadonlySet<string> = new Set(),
-  remindersOpen?: boolean
+  remindersOpen?: boolean,
+  gcreditsBlock = ""
 ): string {
   const today = todaySection(view, collapsed);
   const todoBlock = remindersSection(view, collapsed, remindersOpen);
   const creditsBlock = creditsSection(view, collapsed);
   const accountsBlock = accountsSection(view, expandedId, collapsed);
-  return `${today}${todoBlock}${creditsBlock}${accountsBlock}`;
+  return `${today}${gcreditsBlock}${todoBlock}${creditsBlock}${accountsBlock}`;
 }

@@ -2,6 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { $, closeBtn, esc, hhmm, t, type OfflineDto, type Settings, type UpdateState } from "../util";
 import { settingsSectionHtml as claudeStatusSectionHtml, type ClaudeSources, type ClaudeStatuslineState, type TermState } from "./claudeStatus";
 import { settingsSectionHtml, type ModelWatchState } from "./modelWatch";
+import {
+  connectGCredits,
+  disconnectGCredits,
+  fetchGCreditsView,
+  gcreditsSettingsHtml,
+  openGCreditsSetup,
+  syncNowGCredits,
+  type GCreditsUiState,
+  type GCreditsView,
+} from "./gcredits";
 
 export type SettingsState = {
   settings: Settings | null;
@@ -17,6 +27,8 @@ export type SettingsState = {
   csInstalling?: string | null;
   csFailed?: { id: string; error: string } | null;
   claudeSources?: ClaudeSources;
+  gcredits?: GCreditsView | null;
+  gcUi?: GCreditsUiState;
 };
 
 export function platformName(p: string): string {
@@ -75,6 +87,7 @@ export function settingsHtml(s: Settings, st: SettingsState): string {
       ${st.detectMsg ? `<div class="msg">${esc(st.detectMsg)}</div>` : ""}
     </section>
     ${claudeStatusSectionHtml(st.claudeStatus ?? null, accountNames, st.csInstalling ?? null, st.csFailed ?? null, st.term ?? null, st.claudeSources ?? {})}
+    ${gcreditsSettingsHtml(st.gcredits, st.gcUi ?? { connecting: false, syncing: false, error: null })}
     <section class="sec">
       <h3>${esc(t("settings.notify"))}</h3>
       <div class="srow"><span class="grow">${esc(t("settings.notify_below"))}</span><select id="thr">${thr}</select></div>
@@ -106,6 +119,8 @@ export function bindSettingsEvents(
     closeSettings: () => void;
     openUpdate: () => Promise<void>;
     openReport: () => Promise<void>;
+    setGCredits: (v: GCreditsView | null) => void;
+    setGCUi: (u: Partial<GCreditsUiState>) => void;
     fit: () => void;
   },
 ) {
@@ -161,6 +176,47 @@ export function bindSettingsEvents(
     const rm = el.closest<HTMLElement>("[data-remove]");
     if (rm) {
       invoke<Settings>("remove_account", { key: rm.dataset.remove }).then((s) => { actions.setSettings(s); rerender(); actions.fit(); }).catch(() => {});
+      return;
+    }
+    const gcAct = el.closest<HTMLElement>("#gcredits-settings [data-act]")?.dataset.act;
+    if (gcAct === "gc-connect") {
+      actions.setGCUi({ connecting: true, error: null });
+      rerender();
+      void connectGCredits().then(async (res) => {
+        if (res.ok) {
+          const v = await fetchGCreditsView();
+          if (v) actions.setGCredits(v);
+          actions.setGCUi({ connecting: false, error: null });
+        } else {
+          actions.setGCUi({
+            connecting: false,
+            error: res.error ? t("gcredits.connect_failed", { error: res.error }) : null,
+          });
+        }
+        rerender();
+        actions.fit();
+      });
+    } else if (gcAct === "gc-open-setup") {
+      openGCreditsSetup();
+    } else if (gcAct === "gc-sync-now") {
+      actions.setGCUi({ syncing: true, error: null });
+      rerender();
+      void syncNowGCredits().then((v) => {
+        if (v) actions.setGCredits(v);
+        actions.setGCUi({ syncing: false });
+        rerender();
+        actions.fit();
+      });
+    } else if (gcAct === "gc-disconnect") {
+      void disconnectGCredits().then(async (ok) => {
+        if (ok) {
+          const v = await fetchGCreditsView();
+          if (v) actions.setGCredits(v);
+        }
+        actions.setGCUi({ error: null });
+        rerender();
+        actions.fit();
+      });
     }
   });
 

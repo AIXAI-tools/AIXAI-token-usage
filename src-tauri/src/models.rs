@@ -403,6 +403,27 @@ mod tests {
     }
 
     #[test]
+    fn quota_hint_agy_argon_merged() {
+        let mut w = bucket("");
+        w.group = Some("Gemini".into());
+        w.group_models = Some("4 Neon, 4 Carbon, 4 Argon, 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon), 3.8 Flash".into());
+        let wins = [w];
+        for (id, name) in [
+            ("gemini-4-carbon", "Gemini 4 Carbon"),
+            ("gemini-4-argon", "Gemini 4 Argon"),
+            ("orchestrator-argon", "Orchestrator (Argon)"),
+            ("orchestrator-carbon", "Orchestrator (Carbon)"),
+            ("gemini-4-neon", "Gemini 4 Neon"),
+        ] {
+            assert_eq!(
+                quota_hint("antigravity", &model(id, name), &wins),
+                QuotaHint::Shared { group: "Gemini".into() },
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn report_text_matches_mockup_with_groups_removals_and_taiwan_time() {
         let mut state = WatchState::default();
         apply_check(&mut state, fetched(&["old"]), &[], 0);

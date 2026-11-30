@@ -1,6 +1,6 @@
 [package]
 name = "aixai-token-usage"
-version = "0.2.16"
+version = "0.2.17"
 description = "AIXAI Token Usage — 系統匣額度監看小工具"
 edition = "2021"
 
@@ -25,6 +25,10 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
 png = "0.18"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [profile.release]
 strip = true

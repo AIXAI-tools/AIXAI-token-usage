@@ -324,4 +324,20 @@ mod tests {
         let t = build(&s, &TermCfg { agy: false, ..Default::default() }, true, false, 100);
         assert_eq!(t, "Codex 5h 100%·週 57%");
     }
+
+    #[test]
+    fn two_groups_without_argon_shows_both_windows() {
+        let s = Snapshot {
+            providers: vec![prov("antigravity", "antigravity:a", vec![
+                win(300, 2.4, Some("Gemini"), false),
+                win(10080, 0.7, Some("Gemini"), false),
+                win(300, 20.0, Some("Claude and GPT"), false),
+                win(10080, 50.0, Some("Claude and GPT"), false),
+            ])],
+            ..Default::default()
+        };
+        let t = build(&s, &TermCfg { codex: false, ..Default::default() }, true, false, 0);
+        assert!(!t.contains("Argon"));
+        assert_eq!(t, "agy Gemini 5h 98%·週 99% / Claude和GPT 5h 80%·週 50%");
+    }
 }

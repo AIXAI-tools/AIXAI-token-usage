@@ -971,6 +971,20 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_two_groups_without_argon() {
+        let providers = vec![prov("antigravity", "antigravity:me", "me@example.com", "live", vec![
+            win(300, 5.0, NOW + HOUR, Some("Gemini")),
+            win(10080, 10.0, NOW + 5 * DAY, Some("Gemini")),
+            win(300, 20.0, NOW + HOUR, Some("Claude and GPT")),
+            win(10080, 50.0, NOW + 3 * DAY, Some("Claude and GPT")),
+        ])];
+        let b = build(&Inputs { providers: &providers, emails: &HashMap::new(), codex_credits: &[], manual: &[], history: &[], shares: &HashMap::new(), now: NOW, tz_offset: 0 });
+        let pools = b.view["pools"].as_array().unwrap();
+        let groups: Vec<&str> = pools.iter().map(|p| p["group"].as_str().unwrap()).collect();
+        assert_eq!(groups, ["Gemini", "Claude/GPT"]);
+    }
+
+    #[test]
     fn builds_rows_pools_and_todos() {
         let (providers, emails, codex, manual) = fixture();
         let shares = HashMap::from([("claude:b@example.com".to_string(), vec![ModelShare { family: "opus".into(), percent_of_week: 15.0 }, ModelShare { family: "fable".into(), percent_of_week: 9.0 }])]);
