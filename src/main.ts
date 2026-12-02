@@ -29,7 +29,7 @@ import { dismissModelChange, getModelWatch, reportModelChange, type ModelWatchSt
 import { bindFeatureEvents, type FeatureState } from "./featureEvents";
 import { createPanel, hasDraft } from "./panel";
 import { repaintPlanMain, startPlan } from "./planFeature";
-import { fetchGCreditsView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
+import { fetchColabView, fetchGCreditsView, type ColabView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
 
 applyLang(dict === zhTW);
 let showUsed = load<boolean>("showUsed", false);
@@ -53,6 +53,7 @@ let mwReportPending = false;
 // Claude 狀態列、新模型偵測的狀態（事件在 featureEvents.ts）
 const ext: FeatureState = { claudeStatus: null, csInstalling: null, csFailed: null, modelWatch: null, mwChecking: false, term: null };
 let gcreditsView: GCreditsView | null = null;
+let colabView: ColabView | null = null;
 let gcUi: GCreditsUiState = { connecting: false, syncing: false, error: null };
 
 async function openUpdate() {
@@ -312,6 +313,7 @@ startPlan({
   openSettings,
   getGCredits: () => gcreditsView,
   setGCredits: (v) => { gcreditsView = v; },
+  getColab: () => colabView,
 });
 void fetchGCreditsView().then((v) => {
   if (!v) return;
@@ -319,5 +321,15 @@ void fetchGCreditsView().then((v) => {
   if (view === "main") repaintPlanMain();
   else if (view === "settings") renderSettings();
 });
+// Colab 餘額：啟動查一次，之後每 5 分鐘再查（後端也快取 5 分鐘）；跑 GPU 時數字才會動
+function refreshColab() {
+  void fetchColabView().then((c) => {
+    const changed = JSON.stringify(c) !== JSON.stringify(colabView);
+    colabView = c;
+    if (changed && view === "main") repaintPlanMain();
+  });
+}
+refreshColab();
+setInterval(refreshColab, 300_000);
 // 重置倒數每 30 秒重畫一次（不重新查詢）
 setInterval(() => { if (view === "main") render(); }, 30_000);

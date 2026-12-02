@@ -58,6 +58,13 @@ pub(crate) fn gcredits_open_billing() -> bool { crate::gauth::open_billing() }
 #[tauri::command]
 pub(crate) fn gcredits_open_credits() -> bool { crate::gauth::open_credits() }
 
+#[tauri::command]
+pub(crate) async fn colab_view() -> crate::colab::ColabView {
+    tauri::async_runtime::spawn_blocking(crate::colab::fetch)
+        .await
+        .unwrap_or_else(|_| crate::colab::ColabView::failed(None))
+}
+
 #[derive(Serialize)]
 pub(crate) struct AccountDto {
     key: String,

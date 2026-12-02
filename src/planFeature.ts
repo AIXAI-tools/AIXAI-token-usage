@@ -7,7 +7,7 @@ import { $, dict, esc, zhTW } from "./util";
 import { overviewHtml } from "./views/overview";
 import type { PlanView } from "./views/planTypes";
 import { creditsHtml, ct, readForm, type CreditFormState, type CreditKind } from "./views/credits";
-import { connectGCredits, fetchGCreditsView, gcreditsMainHtml, openGCreditsBilling, openGCreditsCredits, type GCreditsView } from "./views/gcredits";
+import { connectGCredits, fetchGCreditsView, gcreditsMainHtml, openGCreditsBilling, openGCreditsCredits, type ColabView, type GCreditsView } from "./views/gcredits";
 
 type PlanCfg = { model_usage: boolean };
 type Deps = {
@@ -16,6 +16,7 @@ type Deps = {
   openSettings?: () => Promise<void>;
   getGCredits?: () => GCreditsView | null;
   setGCredits?: (v: GCreditsView | null) => void;
+  getColab?: () => ColabView | null;
 };
 
 let planView: PlanView | null = null;
@@ -103,7 +104,7 @@ function paintMain() {
   const groups = $("groups");
   if (!planView || deps.getView() !== "main" || groups.querySelector(".plan-root")) return;
   const remindersOpen = resolveRemindersOpen(planView.todos ?? []);
-  const gcreditsBlock = gcreditsMainHtml(deps.getGCredits?.() ?? null, gcExpanded);
+  const gcreditsBlock = gcreditsMainHtml(deps.getGCredits?.() ?? null, gcExpanded, deps.getColab?.() ?? null);
   groups.innerHTML = `<div class="plan-root">${overviewHtml(planView, expanded, collapsed, remindersOpen, gcreditsBlock)}</div>`;
   deps.fit();
 }

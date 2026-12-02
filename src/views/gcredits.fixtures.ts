@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import type { GCreditsView } from "./gcredits";
+import type { ColabView, GCreditsView } from "./gcredits";
 
 // 數字取自 2026-11-30 實測（Cloud 抵免額頁＋帳單匯出）；last_sync 用固定時間，畫面顯示月/日 時:分
 const LAST_SYNC = 1796016216; // 2026-11-30 13:23（台北）
@@ -97,4 +97,20 @@ export function getDevGCreditsFixture(): GCreditsView | null {
   const key = new URLSearchParams(window.location.search).get("gcfixture");
   if (!key) return null;
   return gcreditsFixtures[key] ?? null;
+}
+
+export const colabFixtures: Record<string, ColabView> = {
+  idle: { state: "ok", balance: 596.7, rate_hourly: 0, assignments: 0, checked_at: LAST_SYNC },
+  running: { state: "ok", balance: 482.3, rate_hourly: 1.97, assignments: 1, checked_at: LAST_SYNC },
+  failed: { state: "failed", balance: 596.7, rate_hourly: 0, assignments: 0, checked_at: LAST_SYNC },
+  failed_empty: { state: "failed", balance: null, rate_hourly: null, assignments: null, checked_at: null },
+  none: { state: "not_installed", balance: null, rate_hourly: null, assignments: null, checked_at: null },
+};
+
+export function getDevColabFixture(): ColabView | null | undefined {
+  if (!import.meta.env.DEV) return undefined;
+  const key = new URLSearchParams(window.location.search).get("colabfixture");
+  if (!key) return undefined;
+  if (key === "none") return null;
+  return colabFixtures[key];
 }

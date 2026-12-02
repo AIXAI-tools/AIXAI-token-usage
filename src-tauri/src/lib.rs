@@ -5,6 +5,7 @@ mod cache;
 mod claude;
 mod claude_cli;
 mod codex;
+mod colab;
 mod commands;
 mod config;
 mod credits;
@@ -85,6 +86,7 @@ pub fn run() {
             commands::gcredits_open_setup,
             commands::gcredits_open_billing,
             commands::gcredits_open_credits,
+            commands::colab_view,
             updater::get_update_state,
             updater::check_update_cmd,
             updater::install_update_cmd,

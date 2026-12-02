@@ -263,5 +263,9 @@
   "gcredits.err_api": "Google 拒絕查詢，稍後會自動再試",
   "gcredits.err_network": "連不上 Google，稍後會自動再試",
   "gcredits.compact.under": "<span class=\"gc-o\">本月還差 {amount} 沒用</span> · 放 12 個月會過期",
-  "gcredits.compact.ok": "<span class=\"gc-g\">本月已用完發放額</span>"
+  "gcredits.compact.ok": "<span class=\"gc-g\">本月已用完發放額</span>",
+  "gcredits.colab_idle": "目前沒在跑",
+  "gcredits.colab_running": "執行中 · 每小時 −{rate} CU · 約可再跑 {h} 小時",
+  "gcredits.colab_failed_cached": "查不到最新餘額（{time}）",
+  "gcredits.colab_failed": "查不到 Colab 餘額"
 }

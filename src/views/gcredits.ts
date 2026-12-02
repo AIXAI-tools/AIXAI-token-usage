@@ -40,6 +40,14 @@ export type GCreditsUiState = {
   error: string | null;
 };
 
+export type ColabView = {
+  state: "ok" | "not_installed" | "failed";
+  balance: number | null;
+  rate_hourly: number | null;
+  assignments: number | null;
+  checked_at: number | null;
+};
+
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
 
 /** 金額格式：NT$318 / US$10.00 */
@@ -147,24 +155,59 @@ function seenNoteHtml(v: GCreditsView): string {
   return `<div class="gc-use">${t("gcredits.only_seen", { n: v.grants.length, link })}</div>`;
 }
 
-export function gcreditsMainHtml(v: GCreditsView | null | undefined, expanded: boolean): string {
-  if (!v || !v.enabled) return "";
+function colabLineHtml(c: ColabView): string {
+  if (c.state === "failed") {
+    if (c.balance !== null && c.checked_at !== null) {
+      return esc(t("gcredits.colab_failed_cached", { time: syncTimeText(c.checked_at) }));
+    }
+    return esc(t("gcredits.colab_failed"));
+  }
+  const rate = c.rate_hourly ?? 0;
+  if (rate > 0) {
+    const h = Math.max(0, Math.round((c.balance ?? 0) / rate));
+    return esc(t("gcredits.colab_running", { rate: rate.toFixed(2), h }));
+  }
+  return esc(t("gcredits.colab_idle"));
+}
+
+function colabHtml(c: ColabView | null | undefined, expanded: boolean): string {
+  if (!c || c.state === "not_installed") return "";
+  const prefix = c.state === "failed" && c.balance !== null ? "≈" : "";
+  const valHtml = c.balance !== null ? `<b>${esc(`${prefix}${c.balance.toFixed(1)}`)}</b> CU` : "—";
+  const row = `<div class="gc-row"><span class="gc-name">Colab</span><span></span><span class="gc-val">${valHtml}</span></div>`;
+  if (!expanded) return row;
+  return `${row}<div class="gc-use">${colabLineHtml(c)}</div>`;
+}
+
+export function gcreditsMainHtml(
+  v: GCreditsView | null | undefined,
+  expanded: boolean,
+  colab?: ColabView | null,
+): string {
+  const hasGc = Boolean(v && v.enabled);
+  const colabPart = colabHtml(colab, expanded);
+  if (!hasGc && !colabPart) return "";
+
+  const head = `<button type="button" class="plan-group" data-act="gc-toggle" aria-expanded="${expanded}"><span>${expanded ? "▾" : "▸"} ${esc(t("gcredits.title"))}</span></button>`;
+  if (!v || !hasGc) {
+    return `<section class="plan-sec">${head}${colabPart}</section>`;
+  }
+
   const pct = v.total > 0 ? clamp(Math.round((v.remaining / v.total) * 100)) : 0;
   // 腳本推估，或總額用「US$10 × 今天匯率」換台幣（和發放當天可能差幾塊）→ 加 ≈
   const remPrefix = v.estimated || v.currency !== "USD" ? "≈" : "";
   const remText = `${remPrefix}${formatMoney(v.remaining, v.currency)}`;
   const totText = formatMoney(v.total, v.currency, false);
 
-  const head = `<button type="button" class="plan-group" data-act="gc-toggle" aria-expanded="${expanded}"><span>${expanded ? "▾" : "▸"} ${esc(t("gcredits.title"))}</span></button>`;
   const row = `<div class="gc-row"><span class="gc-name">${esc(t("gcredits.service"))}</span><span class="gc-track"><span style="width:${pct}%"></span></span><span class="gc-val"><b>${esc(remText)}</b> / ${esc(totText)}</span></div>`;
   if (!expanded) {
     // 收合：長條＋一句最重要的話（2026-11-30 定：不要佔整塊，最多 2 行）
-    return `<section class="plan-sec">${head}${row}<div class="gc-use gc-one">${compactLineHtml(v)}</div></section>`;
+    return `<section class="plan-sec">${head}${row}<div class="gc-use gc-one">${compactLineHtml(v)}</div>${colabPart}</section>`;
   }
   const line2 = `<div class="gc-use">${secondLineHtml(v)}</div>`;
   const line3 = `<div class="gc-use">${thirdLineHtml(v)}</div>`;
 
-  return `<section class="plan-sec">${head}${row}${line2}${line3}${seenNoteHtml(v)}${detailsHtml(v)}</section>`;
+  return `<section class="plan-sec">${head}${row}${line2}${line3}${seenNoteHtml(v)}${detailsHtml(v)}${colabPart}</section>`;
 }
 
 /** Unix 秒 → 「今天 13:25」或「11/29 13:25」 */
@@ -250,6 +293,15 @@ export async function fetchGCreditsView(): Promise<GCreditsView | null> {
     if (fix) return fix;
   }
   return invoke<GCreditsView>("gcredits_view").catch(() => null);
+}
+
+export async function fetchColabView(): Promise<ColabView | null> {
+  if (import.meta.env.DEV) {
+    const { getDevColabFixture } = await import("./gcredits.fixtures");
+    const fix = getDevColabFixture();
+    if (fix !== undefined) return fix;
+  }
+  return invoke<ColabView>("colab_view").catch(() => null);
 }
 
 export async function connectGCredits(): Promise<{ ok: boolean; error?: string }> {

@@ -263,5 +263,9 @@
   "gcredits.err_api": "Google rejected the query; will retry",
   "gcredits.err_network": "can't reach Google; will retry",
   "gcredits.compact.under": "<span class=\"gc-o\">{amount} unused this month</span> · expires in 12 months",
-  "gcredits.compact.ok": "<span class=\"gc-g\">This month's grant used up</span>"
+  "gcredits.compact.ok": "<span class=\"gc-g\">This month's grant used up</span>",
+  "gcredits.colab_idle": "Not running",
+  "gcredits.colab_running": "Running · −{rate} CU/hr · ~{h}h left",
+  "gcredits.colab_failed_cached": "Could not fetch latest balance ({time})",
+  "gcredits.colab_failed": "Could not fetch Colab balance"
 }
