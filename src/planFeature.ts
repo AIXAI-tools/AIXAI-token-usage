@@ -13,6 +13,7 @@ type PlanCfg = { model_usage: boolean };
 type Deps = {
   getView: () => string;
   fit: () => void;
+  render: () => void;
   openSettings?: () => Promise<void>;
   getGCredits?: () => GCreditsView | null;
   setGCredits?: (v: GCreditsView | null) => void;
@@ -20,6 +21,10 @@ type Deps = {
 };
 
 let planView: PlanView | null = null;
+// asking：還沒問到；waiting：後端還在算第一份；ready：有資料；failed：讀取失敗，退回基本列表
+let planState: "asking" | "waiting" | "ready" | "failed" = "asking";
+/** 還沒問到資料前先不要量高度、不要讓面板出現 */
+export const planPending = () => planState === "asking";
 let cfg: PlanCfg = { model_usage: true };
 let expanded: string | null = null;
 // 收起的群組（CLAUDE、CODEX…），記在這台電腦，下次開面板一樣
@@ -102,7 +107,13 @@ const tzOffset = () => -new Date().getTimezoneOffset() * 60;
 // ---- 主畫面 ----
 function paintMain() {
   const groups = $("groups");
-  if (!planView || deps.getView() !== "main" || groups.querySelector(".plan-root")) return;
+  if (deps.getView() !== "main" || groups.querySelector(".plan-root")) return;
+  if (!planView) {
+    if (planState === "failed") return;
+    groups.innerHTML = `<div class="plan-root"><p class="plan-loading">${zh() ? "載入中…" : "Loading…"}</p></div>`;
+    deps.fit();
+    return;
+  }
   const remindersOpen = resolveRemindersOpen(planView.todos ?? []);
   const gcreditsBlock = gcreditsMainHtml(deps.getGCredits?.() ?? null, gcExpanded, deps.getColab?.() ?? null);
   groups.innerHTML = `<div class="plan-root">${overviewHtml(planView, expanded, collapsed, remindersOpen, gcreditsBlock)}</div>`;
@@ -275,12 +286,22 @@ export function startPlan(d: Deps) {
   $("view-settings").addEventListener("change", (e) => void onSettingsChange(e));
   void listen<PlanView>("plan", (e) => {
     planView = e.payload;
+    planState = "ready";
     if (deps.getView() === "main") repaintMain();
   });
   void (async () => {
     cfg = await invoke<PlanCfg>("get_plan_cfg").catch(() => cfg);
-    planView = await invoke<PlanView | null>("get_plan_view", { tzOffset: tzOffset() }).catch(() => null);
-    paintMain();
+    const first = await invoke<PlanView | null>("get_plan_view", { tzOffset: tzOffset() }).catch(() => undefined);
+    // 等待期間 plan 事件先到就用事件那份（比較新）
+    if (!planView) {
+      planView = first ?? null;
+      planState = first ? "ready" : first === null ? "waiting" : "failed";
+    }
+    if (planState === "failed" && deps.getView() === "main") {
+      deps.render();
+      return;
+    }
+    repaintMain();
   })();
 }
 

@@ -17,6 +17,7 @@ const DAY: i64 = 86_400;
 const WEEK: i64 = 7 * DAY;
 const CLAUDE_USAGE_URL: &str = "https://claude.ai/settings/usage";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/codex/settings/usage";
+const LAST_VIEW_VERSION: i64 = 1;
 const MODEL_SCAN_EVERY: i64 = 30 * 60;
 const POOLS: [&str; 3] = ["claude", "codex", "antigravity"];
 
@@ -66,6 +67,16 @@ fn save_cfg(dir: &Path, cfg: &PlanCfg) {
     if let Ok(t) = serde_json::to_string_pretty(cfg) {
         let _ = std::fs::write(cfg_path(dir), t);
     }
+}
+/// last-view.json：上次算好的面板資料。重新啟動時先顯示它，算完再換成最新的
+fn load_last_view(dir: &Path) -> Option<Value> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("last-view.json")).ok()?).ok()?;
+    // 缺必要欄位（檔案壞掉）就當作沒有；欄位格式有變時改版號
+    let ok = v["version"] == LAST_VIEW_VERSION && v["view"]["now"].is_i64() && ["pools", "rows", "todos"].iter().all(|k| v["view"][k].is_array());
+    ok.then(|| v["view"].clone())
+}
+fn save_last_view(dir: &Path, view: &Value) {
+    let _ = std::fs::write(dir.join("last-view.json"), json!({ "version": LAST_VIEW_VERSION, "view": view }).to_string());
 }
 
 // ───────── 純函式：組資料 ─────────
@@ -749,6 +760,7 @@ pub(crate) fn on_refresh(app: &AppHandle, providers: &[Provider]) {
     for n in notes {
         crate::alert::show(app, n);
     }
+    save_last_view(&dir, &built.view);
     let _ = app.emit_to(PANEL, "plan", built.view);
 }
 
@@ -770,7 +782,9 @@ pub(crate) fn get_plan_view(app: AppHandle, tz_offset: Option<i64>) -> Value {
     }
     match with_shared(|s| s.view.clone()) {
         Some(v) if !tz_changed => v,
-        _ => rebuild(&app),
+        Some(_) => rebuild(&app),
+        // 剛啟動還沒算好：不在這裡算（會卡住畫面），先給上次的；啟動時的查詢算完會送 plan 事件
+        None => load_last_view(&dir).unwrap_or(Value::Null),
     }
 }
 
@@ -1087,6 +1101,25 @@ mod tests {
         let label = |id: &str| rows.iter().find(|r| r["account_id"] == id).unwrap()["label"].clone();
         assert_eq!(pool["current"], label("claude:aixa@example.com"));
         assert_eq!(pool["next"], label("claude:ruby@example.com"), "剩 1% 的 ist7 不建議換過去");
+    }
+
+    #[test]
+    fn last_view_round_trip_and_bad_files() {
+        let dir = std::env::temp_dir().join(format!("aitoken-last-view-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("last-view.json");
+        assert!(load_last_view(&dir).is_none());
+        let (providers, emails, codex, manual) = fixture();
+        let b = build(&Inputs { providers: &providers, emails: &emails, codex_credits: &codex, manual: &manual, history: &[], shares: &HashMap::new(), now: NOW, tz_offset: 0 });
+        save_last_view(&dir, &b.view);
+        assert_eq!(load_last_view(&dir), Some(b.view.clone()));
+        for bad in ["{", "null", r#"{"version":1,"view":{}}"#] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(load_last_view(&dir).is_none(), "{bad}");
+        }
+        std::fs::write(&file, json!({ "version": 0, "view": b.view }).to_string()).unwrap();
+        assert!(load_last_view(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

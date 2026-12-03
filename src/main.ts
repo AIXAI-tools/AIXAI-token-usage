@@ -28,7 +28,7 @@ import { getClaudeStatusline, getTerminalLine } from "./views/claudeStatus";
 import { dismissModelChange, getModelWatch, reportModelChange, type ModelWatchState } from "./views/modelWatch";
 import { bindFeatureEvents, type FeatureState } from "./featureEvents";
 import { createPanel, hasDraft } from "./panel";
-import { repaintPlanMain, startPlan } from "./planFeature";
+import { planPending, repaintPlanMain, startPlan } from "./planFeature";
 import { fetchColabView, fetchGCreditsView, type ColabView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
 
 applyLang(dict === zhTW);
@@ -155,6 +155,7 @@ function closeSettings() {
 
 let lastHeight = 0;
 function fit() {
+  if (view === "main" && planPending()) return;
   // 面板高度跟著內容走，交給 Rust 端調整並貼齊右下角
   const h = Math.ceil($("panel").getBoundingClientRect().height);
   if (h > 0 && h !== lastHeight) {
@@ -310,6 +311,7 @@ void syncSettings().then(async () => {
 startPlan({
   getView: () => view,
   fit,
+  render,
   openSettings,
   getGCredits: () => gcreditsView,
   setGCredits: (v) => { gcreditsView = v; },
