@@ -7,13 +7,13 @@ const LAST_SYNC = 1796016216; // 2026-11-30 13:23（台北）
 const base: GCreditsView = {
   enabled: true,
   state: "synced",
-  currency: "TWD",
-  total: 324,
-  remaining: 210,
+  currency: "USD",
+  total: 10,
+  remaining: 6.48,
   estimated: false,
   month_used: 114,
   month_used_gemini: 2,
-  grant_month: 324,
+  bill_currency: "TWD",
   prepaid_left: null,
   synced_through: "2026-11-30",
   today_extra: 0,
@@ -21,24 +21,22 @@ const base: GCreditsView = {
   last_sync: LAST_SYNC,
   last_error: null,
   has_table: true,
-  outlook: { kind: "under", amount: 210 },
-  grants: [{ label: "Google AI Pro", since: "2026-11", left: 210 }],
+  outlook: { kind: "ok" },
+  grants: [{ label: "Google AI Pro", since: "2026-11", left: 6.48 }],
 };
 
 export const gcreditsFixtures: Record<string, GCreditsView> = {
-  /** 本月用量比發放少 → 橘字 */
-  under: base,
-  /** 本月已用到發放額 → 綠字 */
-  ok: {
+  /** 平常：一筆使用中 */
+  synced: base,
+  /** 第一筆用完、第二筆使用中 */
+  second: {
     ...base,
-    total: 648,
-    remaining: 270,
+    remaining: 4.2,
     month_used: 378,
     month_used_gemini: 300,
-    outlook: { kind: "ok" },
     grants: [
       { label: "Google AI Pro", since: "2026-11", left: 0 },
-      { label: "Google AI Pro", since: "2026-12", left: 270 },
+      { label: "Google AI Pro", since: "2026-12", left: 4.2 },
     ],
   },
   /** 剛失敗一次（Google 拒絕、還沒找到表）：主畫面不吵，設定頁狀態列寫原因、第 2 步沒打勾 */
@@ -49,8 +47,7 @@ export const gcreditsFixtures: Record<string, GCreditsView> = {
     last_error: "api",
     has_table: false,
     grants: [],
-    total: 324,
-    remaining: 324,
+    remaining: 10,
     month_used: 0,
     month_used_gemini: 0,
     synced_through: null,
@@ -62,8 +59,7 @@ export const gcreditsFixtures: Record<string, GCreditsView> = {
     ...base,
     state: "waiting_export",
     has_table: false,
-    total: 324,
-    remaining: 324,
+    remaining: 10,
     month_used: 0,
     month_used_gemini: 0,
     synced_through: null,
@@ -73,13 +69,11 @@ export const gcreditsFixtures: Record<string, GCreditsView> = {
   not_connected: {
     ...base,
     state: "not_connected",
-    currency: "USD",
-    total: 10,
     remaining: 8.75,
     estimated: true,
     month_used: 1.25,
     month_used_gemini: 0,
-    grant_month: 10,
+    bill_currency: "USD",
     synced_through: null,
     today_extra: 1.25,
     last_sync: null,

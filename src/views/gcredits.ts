@@ -12,8 +12,8 @@ export type GCreditsView = {
   month_used: number;
   /** 本月用量裡 Gemini API 佔多少 */
   month_used_gemini: number;
-  /** 每月發放額（顯示幣別） */
-  grant_month: number;
+  /** 本月用量的幣別（帳單原幣） */
+  bill_currency: "TWD" | "USD";
   prepaid_left: number | null;
   synced_through: string | null;
   today_extra: number;
@@ -26,7 +26,6 @@ export type GCreditsView = {
   has_table: boolean;
   outlook:
     | { kind: "ok" }
-    | { kind: "under"; amount: number }
     | { kind: "on_prepaid"; prepaid_left: number }
     | { kind: "paused" }
     | { kind: "waiting" };
@@ -51,9 +50,8 @@ export type ColabView = {
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
 
 /** 金額格式：NT$318 / US$10.00 */
-export function formatMoney(amount: number, currency: "TWD" | "USD", withPrefix = true): string {
-  const num = currency === "USD" ? amount.toFixed(2) : String(Math.round(amount));
-  if (!withPrefix) return num;
+export function formatMoney(amount: number, currency: "TWD" | "USD", usdDigits = 2): string {
+  const num = currency === "USD" ? amount.toFixed(usdDigits) : String(Math.round(amount));
   return currency === "USD" ? `US$${num}` : `NT$${num}`;
 }
 
@@ -67,7 +65,7 @@ function shortSyncedDate(iso: string): string {
 const STALE_DAYS = 3;
 
 function secondLineHtml(v: GCreditsView): string {
-  const used = esc(formatMoney(v.month_used, v.currency));
+  const used = esc(formatMoney(v.month_used, v.bill_currency));
   if (v.estimated) {
     return t("gcredits.used_script", { used });
   }
@@ -76,7 +74,7 @@ function secondLineHtml(v: GCreditsView): string {
     return t("gcredits.used_with_prepaid", { used, prepaid });
   }
   // 抵免額全部服務共用：本月用量含全部，另標 Gemini API 佔多少
-  return t("gcredits.used_all", { used, gemini: esc(formatMoney(v.month_used_gemini, v.currency)) });
+  return t("gcredits.used_all", { used, gemini: esc(formatMoney(v.month_used_gemini, v.bill_currency)) });
 }
 
 function thirdLineHtml(v: GCreditsView): string {
@@ -93,11 +91,6 @@ function thirdLineHtml(v: GCreditsView): string {
     return t("gcredits.outlook.waiting");
   }
   switch (v.outlook.kind) {
-    case "under":
-      return t("gcredits.outlook.under", {
-        grant: esc(formatMoney(v.grant_month, v.currency)),
-        amount: esc(formatMoney(v.outlook.amount, v.currency)),
-      });
     case "on_prepaid":
       return t("gcredits.outlook.on_prepaid", {
         prepaid: esc(formatMoney(v.outlook.prepaid_left, v.currency)),
@@ -106,7 +99,7 @@ function thirdLineHtml(v: GCreditsView): string {
       return t("gcredits.outlook.paused");
     case "ok":
     default:
-      return t("gcredits.outlook.ok");
+      return "";
   }
 }
 
@@ -120,7 +113,7 @@ function detailsHtml(v: GCreditsView): string {
     ? `<div class="gc-grants">${v.grants
         .map(
           (g, i) =>
-            `<span>${esc(t("gcredits.grant_nth", { n: i + 1 }))}</span><span>${esc(t("gcredits.grant_since", { month: shortMonth(g.since) }))}</span><span>${esc(t("gcredits.grant_left", { amount: formatMoney(g.left, v.currency) }))}</span>`,
+            `<span>${esc(t("gcredits.grant_nth", { n: i + 1 }))}</span><span>${esc(t("gcredits.grant_since", { month: shortMonth(g.since) }))}</span><span>${esc(t("gcredits.grant_left", { amount: `≈${formatMoney(g.left, v.currency, 1)}` }))}</span>`,
         )
         .join("")}</div>`
     : "";
@@ -137,14 +130,10 @@ function detailsHtml(v: GCreditsView): string {
   return `${grantsHtml}${syncHtml}${btnsHtml}`;
 }
 
-/** 收合時唯一的一行：會不會浪費（或同步／連結問題）用短句講 */
+/** 收合時只在同步／連結有狀況時多一行，平常是空字串 */
 function compactLineHtml(v: GCreditsView): string {
   if ((v.state === "sync_failed" && v.failed_days >= STALE_DAYS) || v.estimated) return thirdLineHtml(v);
   if (v.state === "waiting_export" || v.outlook.kind === "waiting") return t("gcredits.outlook.waiting");
-  if (v.outlook.kind === "under") {
-    return t("gcredits.compact.under", { amount: esc(formatMoney(v.outlook.amount, v.currency)) });
-  }
-  if (v.outlook.kind === "ok") return t("gcredits.compact.ok");
   return thirdLineHtml(v);
 }
 
@@ -152,7 +141,7 @@ function compactLineHtml(v: GCreditsView): string {
 function seenNoteHtml(v: GCreditsView): string {
   if (v.estimated || v.state !== "synced" || v.grants.length === 0) return "";
   const link = `<a href="#" data-act="gc-open-credits">${esc(t("gcredits.see_all_credits"))}</a>`;
-  return `<div class="gc-use">${t("gcredits.only_seen", { n: v.grants.length, link })}</div>`;
+  return `<div class="gc-use">${t("gcredits.only_seen", { link })}</div>`;
 }
 
 function colabLineHtml(c: ColabView): string {
@@ -194,18 +183,18 @@ export function gcreditsMainHtml(
   }
 
   const pct = v.total > 0 ? clamp(Math.round((v.remaining / v.total) * 100)) : 0;
-  // 腳本推估，或總額用「US$10 × 今天匯率」換台幣（和發放當天可能差幾塊）→ 加 ≈
-  const remPrefix = v.estimated || v.currency !== "USD" ? "≈" : "";
-  const remText = `${remPrefix}${formatMoney(v.remaining, v.currency)}`;
-  const totText = formatMoney(v.total, v.currency, false);
+  // 已扣的台幣用帳單匯率換成美元，和 Google 頁面會差一點 → 加 ≈；還沒有資料就不寫數字
+  const waiting = v.state === "waiting_export";
+  const val = waiting ? "—" : t("gcredits.left_of", { left: esc(`≈${formatMoney(v.remaining, v.currency, 1)}`), total: String(Math.round(v.total)) });
 
-  const row = `<div class="gc-row"><span class="gc-name">${esc(t("gcredits.service"))}</span><span class="gc-track"><span style="width:${pct}%"></span></span><span class="gc-val"><b>${esc(remText)}</b> / ${esc(totText)}</span></div>`;
+  const row = `<div class="gc-row"><span class="gc-name">${esc(t("gcredits.service"))}</span><span class="gc-track"><span style="width:${waiting ? 0 : pct}%"></span></span><span class="gc-val">${val}</span></div>`;
   if (!expanded) {
-    // 收合：長條＋一句最重要的話（2026-11-30 定：不要佔整塊，最多 2 行）
-    return `<section class="plan-sec">${head}${row}<div class="gc-use gc-one">${compactLineHtml(v)}</div>${colabPart}</section>`;
+    const one = compactLineHtml(v);
+    return `<section class="plan-sec">${head}${row}${one ? `<div class="gc-use gc-one">${one}</div>` : ""}${colabPart}</section>`;
   }
   const line2 = `<div class="gc-use">${secondLineHtml(v)}</div>`;
-  const line3 = `<div class="gc-use">${thirdLineHtml(v)}</div>`;
+  const third = thirdLineHtml(v);
+  const line3 = third ? `<div class="gc-use">${third}</div>` : "";
 
   return `<section class="plan-sec">${head}${row}${line2}${line3}${seenNoteHtml(v)}${detailsHtml(v)}${colabPart}</section>`;
 }

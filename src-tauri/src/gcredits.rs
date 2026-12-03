@@ -1,14 +1,15 @@
 //! Google 抵免額計算、同步狀態及提醒。
 //! 計算部分是純函式（日期由呼叫端傳入），方便用 §0 fixture 測試。
 use crate::gbilling::{self, BillingRow, SyncError};
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 // 依 TASK-031 §0 與 TASK-031C（2026-11-30 實測）：
 // 抵免額發放後約 12 個月到期、GCP 全部服務共用；匯出表沒有發放日／到期日／原始金額，
-// 沒用過的抵免額也不會出現。所以不推到期日，「不浪費」改看本月用量 vs 每月發放。
+// 沒用過的抵免額也不會出現。所以不推到期日；剩多少一律以美元算（12-04）：
+// 每筆固定 US$10，已扣的台幣用「該列自己的」帳單匯率換回美元。
 const GEMINI_SERVICE: &str = "Gemini API";
 const MONTHLY_CREDIT_TYPE: &str = "PROMOTION";
 const MONTHLY_CREDIT_MARKER: &str = "CREDIT_TYPE_MONTHLY";
@@ -17,8 +18,6 @@ const GRANT_USD: f64 = 10.0;
 const GRANT_LABEL: &str = "Google AI Pro";
 const DAILY_SYNC_SECONDS: i64 = 86_400;
 const STALE_ALERT_SECONDS: i64 = 3 * 86_400;
-/// 每月這天（含）之後，本月用量還不到發放額就提醒一次
-const UNDER_ALERT_DAY: u32 = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Grant {
@@ -87,8 +86,8 @@ pub(crate) struct GCreditsView {
     month_used: f64,
     /// 本月用量裡 Gemini API 佔多少
     month_used_gemini: f64,
-    /// 每月發放額（換成顯示幣別）
-    grant_month: f64,
+    /// 本月用量的幣別（帳單原幣）；total／remaining／grants／today_extra 是 currency（美元）
+    bill_currency: String,
     prepaid_left: Option<f64>,
     synced_through: Option<String>,
     today_extra: f64,
@@ -104,10 +103,7 @@ pub(crate) struct GCreditsView {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Outlook {
-    /// 本月已用到發放額，或抵免額已用完
     Ok,
-    /// 本月用量比每月發放少 amount：沒用完的會累積，放 12 個月就過期
-    Under { amount: f64 },
     OnPrepaid { prepaid_left: f64 },
     Paused,
     Waiting,
@@ -176,19 +172,27 @@ fn is_monthly(c: &gbilling::Credit) -> bool {
             .iter()
             .any(|s| s.contains(MONTHLY_CREDIT_MARKER))
 }
-fn new_grant(month: &str, id: &str, rate: f64) -> Grant {
-    let total = GRANT_USD * rate;
+fn new_grant(month: &str, id: &str) -> Grant {
     Grant {
         label: GRANT_LABEL.into(),
         expires: String::new(),
-        left: total,
-        total,
+        left: GRANT_USD,
+        total: GRANT_USD,
         id: id.into(),
         month: month.into(),
     }
 }
-fn grant_month(store: &Store) -> f64 {
-    GRANT_USD * if store.currency == "USD" { 1.0 } else { store.rate }
+/// 剩多少美元。0.2.19 以前的存檔是台幣（總額＝US$10 × 匯率），照比例換回來
+fn left_usd(g: &Grant) -> f64 {
+    if g.total > 0.0 {
+        (g.left / g.total * GRANT_USD).max(0.0)
+    } else {
+        GRANT_USD
+    }
+}
+/// 使用中這筆：最早出現、還有剩的；都用完就是最後一筆
+fn active_left(grants: &[Grant]) -> f64 {
+    grants.iter().map(left_usd).find(|l| *l > 0.0).unwrap_or(if grants.is_empty() { GRANT_USD } else { 0.0 })
 }
 
 /// 匯出列 → 抵免額。credits[].id 直接指出扣哪一筆（同一筆會跨月被扣），照 id 累計。
@@ -222,10 +226,11 @@ fn infer(rows: &[BillingRow], today: NaiveDate) -> Inferred {
                 }
             }
             if !grants.iter().any(|g| &g.id == id) {
-                grants.push(new_grant(&row.invoice.month, id, rate));
+                grants.push(new_grant(&row.invoice.month, id));
             }
             if let Some(g) = grants.iter_mut().find(|g| &g.id == id) {
-                g.left = (g.left - used).max(0.0);
+                let used_usd = if currency == "USD" { used } else { used / rate };
+                g.left = (g.left - used_usd).max(0.0);
             }
         }
     }
@@ -244,16 +249,7 @@ fn outlook(store: &Store) -> Outlook {
     if store.state != "synced" && store.grants.is_empty() {
         return Outlook::Waiting;
     }
-    // 看得到的抵免額都用完了＝沒有東西會浪費；預付餘額匯出表看不到，不報 on_prepaid／paused
-    if !store.grants.is_empty() && store.grants.iter().all(|g| g.left <= 0.0) {
-        return Outlook::Ok;
-    }
-    let short = grant_month(store) - store.month_used;
-    if short > 0.01 {
-        Outlook::Under { amount: short }
-    } else {
-        Outlook::Ok
-    }
+    Outlook::Ok
 }
 
 /// 一行一筆的腳本記帳：只算指定前綴（某天／某月）的花費，同一行重複只算一次
@@ -295,28 +291,14 @@ fn make_view(
     spend_text: &str,
     today: NaiveDate,
 ) -> GCreditsView {
-    let (mut currency, mut total, mut remaining, mut month_used) = (
-        store.currency.clone(),
-        store.grants.iter().map(|g| g.total).sum::<f64>(),
-        store.grants.iter().map(|g| g.left).sum::<f64>().max(0.0),
-        store.month_used,
-    );
-    let mut today_extra = spend_usd(spend_text, &ymd(today), store.synced_through.as_deref());
+    let (mut bill_currency, mut month_used) = (store.currency.clone(), store.month_used);
+    let mut remaining = active_left(&store.grants);
+    let today_extra = spend_usd(spend_text, &ymd(today), store.synced_through.as_deref());
     if !connected && store.grants.is_empty() {
         // 未連結：只靠腳本記帳推估，美元
-        currency = "USD".into();
-        total = GRANT_USD;
+        bill_currency = "USD".into();
         month_used = spend_usd(spend_text, &today.format("%Y-%m").to_string(), None);
-        remaining = (total - month_used).max(0.0);
-    } else {
-        if store.grants.is_empty() {
-            // 已同步但帳單裡還沒扣過任何抵免額：至少本月那筆還是整額
-            total = grant_month(store);
-            remaining = total;
-        }
-        if currency != "USD" {
-            today_extra *= store.rate;
-        }
+        remaining = (GRANT_USD - month_used).max(0.0);
     }
     let state = if !connected {
         "not_connected".to_string()
@@ -325,17 +307,16 @@ fn make_view(
     } else {
         store.state.clone()
     };
-    let grant_month = if currency == "USD" { GRANT_USD } else { grant_month(store) };
     GCreditsView {
         enabled,
         state,
-        currency,
-        total,
+        currency: "USD".into(),
+        total: GRANT_USD,
         remaining,
         estimated: !connected,
         month_used,
         month_used_gemini: store.month_used_gemini,
-        grant_month,
+        bill_currency,
         prepaid_left: None,
         synced_through: store.synced_through.clone(),
         today_extra,
@@ -355,7 +336,7 @@ fn make_view(
                     .zip(g.month.get(4..6))
                     .map(|(y, m)| format!("{y}-{m}"))
                     .unwrap_or_default(),
-                left: g.left,
+                left: left_usd(g),
             })
             .collect(),
     }
@@ -452,7 +433,7 @@ pub(crate) fn sync(app: &AppHandle) -> GCreditsView {
             crate::applog::log(&format!("google billing sync failed: {msg}"));
         }
     }
-    for (key, title, body) in due_alerts(&mut store, now, today) {
+    for (key, title, body) in due_alerts(&mut store, now) {
         crate::alert::show(
             app,
             crate::planview::Notice {
@@ -482,28 +463,8 @@ pub(crate) fn sync_daily(app: &AppHandle) {
 
 /// 該發的提醒（每個 key 只發一次，記在 store.alerted）。
 /// 開始扣預付／預付用完：匯出表沒有預付餘額，待有資料來源再開。
-fn due_alerts(s: &mut Store, now: i64, today: NaiveDate) -> Vec<(String, String, String)> {
+fn due_alerts(s: &mut Store, now: i64) -> Vec<(String, String, String)> {
     let mut events = vec![];
-    if s.state == "synced" && today.day() >= UNDER_ALERT_DAY {
-        if let Outlook::Under { .. } = outlook(s) {
-            let money = |n: f64| {
-                if s.currency == "USD" {
-                    format!("US${n:.2}")
-                } else {
-                    format!("NT${}", n.round())
-                }
-            };
-            events.push((
-                format!("under:{}", month_key(today)),
-                "Google 抵免額這個月還沒用完".to_string(),
-                format!(
-                    "這個月只用了 {}，每月會發 {}。沒用完的會累積，放 12 個月就過期。",
-                    money(s.month_used),
-                    money(grant_month(s))
-                ),
-            ));
-        }
-    }
     if s.last_success
         .is_some_and(|t| now - t >= STALE_ALERT_SECONDS)
     {
@@ -568,8 +529,8 @@ mod tests {
         let g = &inf.grants[0];
         assert_eq!(g.expires, ""); // 不再推到期日
         assert_eq!(g.month, "202611");
-        assert!((g.total - GRANT_USD * RATE).abs() < 1e-9);
-        assert!((g.left - (GRANT_USD * RATE - 0.000298)).abs() < 1e-9);
+        assert_eq!(g.total, GRANT_USD);
+        assert!((g.left - (GRANT_USD - 0.000298 / RATE)).abs() < 1e-9);
         assert_eq!(inf.currency, "TWD");
         assert!((inf.rate - RATE).abs() < 1e-12);
         assert!((inf.month_used - 0.000298).abs() < 1e-12); // Cloud Logging 沒扣抵免額，不算
@@ -588,7 +549,7 @@ mod tests {
         let inf = infer(&rows, d("2026-12-20"));
         assert_eq!(inf.grants.len(), 1, "同一個 id 跨月仍是同一筆");
         assert_eq!(inf.grants[0].month, "202611");
-        assert!((inf.grants[0].left - (GRANT_USD * RATE - 170.0)).abs() < 1e-9);
+        assert!((inf.grants[0].left - (GRANT_USD - 170.0 / RATE)).abs() < 1e-9);
         assert!((inf.month_used - 70.0).abs() < 1e-9, "本月含全部服務");
         assert!((inf.month_used_gemini - 20.0).abs() < 1e-9);
     }
@@ -603,19 +564,39 @@ mod tests {
     }
 
     #[test]
-    fn under_when_month_used_below_grant() {
-        let s = synced("2026-11-30");
-        match make_view(&s, true, true, "", d("2026-11-30")).outlook {
-            Outlook::Under { amount } => assert!((amount - (GRANT_USD * RATE - 0.000298)).abs() < 1e-6),
-            o => panic!("應該是 under，拿到 {o:?}"),
-        }
+    fn each_row_uses_its_own_rate() {
+        let mut a = row("Gemini API", "202611", "g1", 64.0);
+        a.currency_conversion_rate = 32.0;
+        let mut b = row("BigQuery", "202612", "g1", 60.0);
+        b.currency_conversion_rate = 30.0;
+        let inf = infer(&[a, b], d("2026-12-20"));
+        assert!((inf.grants[0].left - 6.0).abs() < 1e-9);
     }
 
     #[test]
-    fn ok_when_month_used_reaches_grant() {
+    fn usd_bill_is_not_converted() {
+        let mut a = row("Gemini API", "202611", "g1", 3.0);
+        a.currency = "USD".into();
+        a.currency_conversion_rate = 1.0;
+        assert!((infer(&[a], d("2026-11-30")).grants[0].left - 7.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn old_twd_store_converts_by_ratio() {
+        // 0.2.19 的真實存檔：剩 NT$210.09 / 324.21
+        let g = Grant { left: 210.09393699914548, total: 324.20999999914545, ..new_grant("202611", "g1") };
+        assert!((left_usd(&g) - 6.480).abs() < 0.001);
+    }
+
+    #[test]
+    fn remaining_is_the_grant_in_use() {
         let mut s = synced("2026-11-30");
-        s.month_used = GRANT_USD * RATE;
-        assert_eq!(outlook(&s), Outlook::Ok);
+        s.grants = vec![new_grant("202611", "a"), new_grant("202612", "b")];
+        s.grants[0].left = 0.0;
+        s.grants[1].left = 4.0;
+        let v = make_view(&s, true, true, "", d("2026-12-05"));
+        assert_eq!((v.remaining, v.total), (4.0, GRANT_USD));
+        assert_eq!((v.currency.as_str(), v.bill_currency.as_str()), ("USD", "TWD"));
     }
 
     #[test]
@@ -633,10 +614,10 @@ mod tests {
         let mut s = Store { state: "synced".into(), currency: "TWD".into(), rate: RATE, table: Some("p.d.t".into()), ..Store::default() };
         s.month_used = 0.0;
         let v = make_view(&s, true, true, "", d("2026-11-30"));
-        assert!((v.total - GRANT_USD * RATE).abs() < 1e-9);
+        assert_eq!(v.total, GRANT_USD);
         assert!((v.remaining - v.total).abs() < 1e-9);
         assert!(v.has_table);
-        assert!(matches!(v.outlook, Outlook::Under { .. }));
+        assert_eq!(v.outlook, Outlook::Ok);
     }
 
     #[test]
@@ -645,18 +626,10 @@ mod tests {
     }
 
     #[test]
-    fn under_alert_only_from_25th_once_per_month() {
+    fn no_monthly_usage_alert() {
         let mut s = synced("2026-11-30");
-        let now = 1_796_000_000;
-        s.last_success = Some(now);
-        assert!(due_alerts(&mut s, now, d("2026-11-24")).is_empty(), "25 日前不跳");
-        let first = due_alerts(&mut s, now, d("2026-11-25"));
-        assert_eq!(first.len(), 1);
-        assert_eq!(first[0].0, "under:202611");
-        assert!(first[0].2.contains("NT$0") && first[0].2.contains("NT$324"));
-        assert!(due_alerts(&mut s, now, d("2026-11-28")).is_empty(), "同月只跳一次");
-        s.month_used = GRANT_USD * RATE;
-        assert!(due_alerts(&mut s, now, d("2026-12-26")).is_empty(), "用到發放額不跳");
+        s.last_success = Some(1_796_000_000);
+        assert!(due_alerts(&mut s, 1_796_000_000).is_empty());
     }
 
     #[test]
@@ -684,13 +657,12 @@ mod tests {
     }
 
     #[test]
-    fn today_extra_uses_stored_rate_and_skips_synced_days() {
+    fn today_extra_is_usd_and_skips_synced_days() {
         let line = r#"{"ts":"2026-11-30T10:00:00+08:00","model":"m","cost_usd":0.5,"source":"s"}"#;
         let text = format!("{line}\n{line}\n");
         let mut s = synced("2026-11-30");
-        s.rate = 30.0;
         assert!(
-            (make_view(&s, true, true, &text, d("2026-11-30")).today_extra - 15.0).abs() < 1e-9
+            (make_view(&s, true, true, &text, d("2026-11-30")).today_extra - 0.5).abs() < 1e-9
         );
         s.synced_through = Some("2026-11-30".into());
         assert_eq!(
@@ -722,10 +694,9 @@ mod tests {
     #[test]
     fn stale_alert_after_three_days() {
         let mut s = synced("2026-11-30");
-        s.grants[0].left = 0.0; // 不觸發浪費提醒
         s.last_success = Some(0);
-        assert!(due_alerts(&mut s, STALE_ALERT_SECONDS - 1, d("2026-11-30")).is_empty());
-        let a = due_alerts(&mut s, STALE_ALERT_SECONDS, d("2026-11-30"));
+        assert!(due_alerts(&mut s, STALE_ALERT_SECONDS - 1).is_empty());
+        let a = due_alerts(&mut s, STALE_ALERT_SECONDS);
         assert_eq!(a.len(), 1);
         assert!(a[0].0.starts_with("stale:"));
     }
