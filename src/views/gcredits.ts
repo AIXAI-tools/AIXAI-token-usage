@@ -47,8 +47,6 @@ export type ColabView = {
   checked_at: number | null;
 };
 
-const clamp = (n: number) => Math.max(0, Math.min(100, n));
-
 /** 金額格式：NT$318 / US$10.00 */
 export function formatMoney(amount: number, currency: "TWD" | "USD", usdDigits = 2): string {
   const num = currency === "USD" ? amount.toFixed(usdDigits) : String(Math.round(amount));
@@ -159,44 +157,24 @@ function colabLineHtml(c: ColabView): string {
   return esc(t("gcredits.colab_idle"));
 }
 
-function colabHtml(c: ColabView | null | undefined, expanded: boolean): string {
-  if (!c || c.state === "not_installed") return "";
-  const prefix = c.state === "failed" && c.balance !== null ? "≈" : "";
-  const valHtml = c.balance !== null ? `<b>${esc(`${prefix}${c.balance.toFixed(1)}`)}</b> CU` : "—";
-  const row = `<div class="gc-row"><span class="gc-name">Colab</span><span></span><span class="gc-val">${valHtml}</span></div>`;
-  if (!expanded) return row;
-  return `${row}<div class="gc-use">${colabLineHtml(c)}</div>`;
+/** Colab 第二行：目前沒在跑／執行中每小時消耗／查不到（AI 資源表用） */
+export function colabStatusHtml(c: ColabView): string {
+  return colabLineHtml(c);
 }
 
-export function gcreditsMainHtml(
-  v: GCreditsView | null | undefined,
-  expanded: boolean,
-  colab?: ColabView | null,
-): string {
-  const hasGc = Boolean(v && v.enabled);
-  const colabPart = colabHtml(colab, expanded);
-  if (!hasGc && !colabPart) return "";
-
-  const head = `<button type="button" class="plan-group" data-act="gc-toggle" aria-expanded="${expanded}"><span>${expanded ? "▾" : "▸"} ${esc(t("gcredits.title"))}</span></button>`;
-  if (!v || !hasGc) {
-    return `<section class="plan-sec">${head}${colabPart}</section>`;
-  }
-
-  const pct = v.total > 0 ? clamp(Math.round((v.remaining / v.total) * 100)) : 0;
-  // 已扣的台幣用帳單匯率換成美元，和 Google 頁面會差一點 → 加 ≈；還沒有資料就不寫數字
-  const waiting = v.state === "waiting_export";
-  const val = waiting ? "—" : t("gcredits.left_of", { left: esc(`≈${formatMoney(v.remaining, v.currency, 1)}`), total: String(Math.round(v.total)) });
-
-  const row = `<div class="gc-row"><span class="gc-name">${esc(t("gcredits.service"))}</span><span class="gc-track"><span style="width:${waiting ? 0 : pct}%"></span></span><span class="gc-val">${val}</span></div>`;
+/**
+ * AI 資源表 Google Cloud 那列底下的內容（2026-12-10 從主畫面搬過來，示意圖 resource-table v2）：
+ * 收合時只有同步／連結有狀況才多一行；展開時是本月用量、提示、每筆抵免額、同步狀態與按鈕。
+ */
+export function gcreditsExtraHtml(v: GCreditsView, expanded: boolean): string {
   if (!expanded) {
     const one = compactLineHtml(v);
-    return `<section class="plan-sec">${head}${row}${one ? `<div class="gc-use gc-one">${one}</div>` : ""}${colabPart}</section>`;
+    return one ? `<div class="gc-use gc-one">${one}</div>` : "";
   }
   const line2 = `<div class="gc-use">${secondLineHtml(v)}</div>`;
   const third = thirdLineHtml(v);
   const line3 = third ? `<div class="gc-use">${third}</div>` : "";
-
-  return `<section class="plan-sec">${head}${row}${line2}${line3}${seenNoteHtml(v)}${detailsHtml(v)}${colabPart}</section>`;
+  return `${line2}${line3}${seenNoteHtml(v)}${detailsHtml(v)}`;
 }
 
 /** Unix 秒 → 「今天 13:25」或「11/29 13:25」 */

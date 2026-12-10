@@ -210,9 +210,7 @@
   "cs.term_used": "Used",
   "cs.fail": "Setup failed, please try again",
   "cs.fail_invalid": "Claude Code settings.json is not valid JSON, nothing was changed; fix it and try again",
-  "gcredits.title": "Google credits · current grant",
   "gcredits.left_of": "<b>{left}</b> / {total} left",
-  "gcredits.service": "Google Cloud",
   "gcredits.used_with_prepaid": "Used <b>{used}</b> this month · prepaid {prepaid} untouched",
   "gcredits.used_script": "Script used <b>{used}</b> this month (local log only)",
   "gcredits.link_prompt": "{link} to include web console usage",
@@ -297,5 +295,6 @@
   "res.stitch": "Stitch (UI design)",
   "res.free": "Free",
   "res.unused": "Free",
-  "res.foot": "Numbers that can't be read aren't shown, and you never type them in"
+  "res.foot": "Numbers that can't be read aren't shown, and you never type them in",
+  "res.waiting": "Waiting for billing data"
 }

@@ -3,7 +3,7 @@
 // 官方沒有讀取方式的（Flow、Jules）只顯示說明＋官方連結，不顯示數字、不讓使用者手填。
 import { invoke } from "@tauri-apps/api/core";
 import { $, closeBtn, esc, formatRemaining, hhmm, mmdd, t, type ViewName } from "../util";
-import { formatMoney, type ColabView, type GCreditsView } from "./gcredits";
+import { colabStatusHtml, connectGCredits, fetchGCreditsView, formatMoney, gcreditsExtraHtml, openGCreditsBilling, openGCreditsCredits, type ColabView, type GCreditsView } from "./gcredits";
 import type { PlanView, ProviderId } from "./planTypes";
 
 /** 這些網址要和 Rust 端 open_usage_page 的白名單一致 */
@@ -76,20 +76,32 @@ function providerItems(v: ResourcesInput): string[] {
   return out;
 }
 
+/** Google Cloud 那列可以點開看明細（2026-12-10 從主畫面搬來） */
+let gcOpen = false;
+
 function gcreditsItem(g: GCreditsView | null): string {
-  const ok = Boolean(g && g.enabled && (g.state === "synced" || g.state === "sync_failed"));
+  const linked = Boolean(g && g.enabled && g.state !== "not_connected");
+  const ok = linked && g!.state !== "waiting_export";
   const value = ok && g
     ? t("gcredits.left_of", { left: esc(`≈${formatMoney(g.remaining, g.currency, 1)}`), total: String(Math.round(g.total)) })
     : "—";
-  const src = ok ? tag("auto", t("res.src_gcredits")) : tag("mute", t("res.not_connected"));
-  return item(`<b>${esc(t("res.gcredits"))}</b>`, value, [`<span>${esc(t("res.gcredits_rule"))}</span>${src}`], !ok);
+  const src = ok ? tag("auto", t("res.src_gcredits")) : tag("mute", t(linked ? "res.waiting" : "res.not_connected"));
+  const name = esc(t("res.gcredits"));
+  const head = linked
+    ? `<button type="button" class="res-toggle" data-act="gc-toggle" aria-expanded="${gcOpen}">${gcOpen ? "▾" : "▸"} <b>${name}</b></button>`
+    : `<b>${name}</b>`;
+  const extra = linked && g ? `<div class="res-gc">${gcreditsExtraHtml(g, gcOpen)}</div>` : "";
+  return item(head, value, [`<span>${esc(t("res.gcredits_rule"))}</span>${src}`], !ok) + extra;
 }
 
 function colabItem(c: ColabView | null): string {
   const ok = Boolean(c && c.state === "ok" && c.balance !== null);
-  const value = ok && c ? `<b>${c.balance!.toFixed(1)}</b> CU` : "—";
+  // 查詢失敗但有上次的數字：照舊顯示「≈上次餘額」
+  const cached = c?.state === "failed" && c.balance !== null;
+  const value = (ok || cached) && c ? `<b>${cached ? "≈" : ""}${c.balance!.toFixed(1)}</b> CU` : "—";
   const src = ok ? tag("auto", t("res.src_colab")) : tag("mute", t(c?.state === "not_installed" ? "res.not_installed" : "res.read_failed"));
-  return item("<b>Colab</b>", value, [`<span>${esc(t("res.colab_rule"))}</span>${src}`], !ok);
+  const status = c && c.state !== "not_installed" ? ` · ${colabStatusHtml(c)}` : "";
+  return item("<b>Colab</b>", value, [`<span>${esc(t("res.colab_rule"))}${status}</span>${src}`], !ok && !cached);
 }
 
 function flowItem(f: FlowCredits | null, nowSec: number): string {
@@ -129,11 +141,33 @@ export function renderResources(v: ResourcesInput) {
   $("view-resources").innerHTML = resourcesHtml(v);
 }
 
-export function bindResourcesEvents(actions: { setView: (v: ViewName) => void; render: () => void }) {
+export function bindResourcesEvents(actions: {
+  setView: (v: ViewName) => void;
+  render: () => void;
+  openSettings: () => Promise<void>;
+  setGCredits: (v: GCreditsView) => void;
+}) {
   $("res-open").addEventListener("click", () => { actions.setView("resources"); actions.render(); });
   $("view-resources").addEventListener("click", (e) => {
     const el = e.target as HTMLElement;
     if (el.closest("#res-back")) { actions.setView("main"); actions.render(); return; }
+    const act = el.closest<HTMLElement>("[data-act]")?.dataset.act;
+    if (act) {
+      e.preventDefault();
+      if (act === "gc-toggle") { gcOpen = !gcOpen; actions.render(); }
+      else if (act === "gc-open-billing") openGCreditsBilling();
+      else if (act === "gc-open-credits") openGCreditsCredits();
+      else if (act === "gc-open-settings") void actions.openSettings();
+      else if (act === "gc-reconnect") {
+        void connectGCredits().then(async (res) => {
+          if (!res.ok) return;
+          const v = await fetchGCreditsView();
+          if (v) actions.setGCredits(v);
+          actions.render();
+        });
+      }
+      return;
+    }
     const a = el.closest<HTMLElement>("[data-res-url]");
     if (a) {
       e.preventDefault();

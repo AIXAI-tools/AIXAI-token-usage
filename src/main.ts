@@ -28,7 +28,7 @@ import { getClaudeStatusline, getTerminalLine } from "./views/claudeStatus";
 import { dismissModelChange, getModelWatch, reportModelChange, type ModelWatchState } from "./views/modelWatch";
 import { bindFeatureEvents, type FeatureState } from "./featureEvents";
 import { createPanel, hasDraft } from "./panel";
-import { getPlanView, planPending, repaintPlanMain, startPlan } from "./planFeature";
+import { getPlanView, planPending, startPlan } from "./planFeature";
 import { bindResourcesEvents, renderResources, type FlowCredits } from "./views/resources";
 import { fetchColabView, fetchGCreditsView, type ColabView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
 
@@ -233,6 +233,8 @@ bindSettingsEvents(
   },
 );
 bindResourcesEvents({
+  openSettings,
+  setGCredits: (v) => { gcreditsView = v; },
   setView: (v) => {
     view = v;
     // 打開資源表時重讀一次 Flow 點數（Claude in Chrome 剛寫入的也看得到）
@@ -329,14 +331,11 @@ startPlan({
   fit,
   render,
   openSettings,
-  getGCredits: () => gcreditsView,
-  setGCredits: (v) => { gcreditsView = v; },
-  getColab: () => colabView,
 });
 void fetchGCreditsView().then((v) => {
   if (!v) return;
   gcreditsView = v;
-  if (view === "main") repaintPlanMain();
+  if (view === "resources") render();
   else if (view === "settings") renderSettings();
 });
 // Colab 餘額：啟動查一次，之後每 5 分鐘再查（後端也快取 5 分鐘）；跑 GPU 時數字才會動
@@ -344,7 +343,7 @@ function refreshColab() {
   void fetchColabView().then((c) => {
     const changed = JSON.stringify(c) !== JSON.stringify(colabView);
     colabView = c;
-    if (changed && view === "main") repaintPlanMain();
+    if (changed && view === "resources") render();
   });
 }
 refreshColab();
