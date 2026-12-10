@@ -21,6 +21,8 @@ type Deps = {
 };
 
 let planView: PlanView | null = null;
+/** AI 資源表沿用主畫面已算好的資料 */
+export const getPlanView = (): PlanView | null => planView;
 // asking：還沒問到；waiting：後端還在算第一份；ready：有資料；failed：讀取失敗，退回基本列表
 let planState: "asking" | "waiting" | "ready" | "failed" = "asking";
 /** 還沒問到資料前先不要量高度、不要讓面板出現 */

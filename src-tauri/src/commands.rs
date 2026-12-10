@@ -65,6 +65,12 @@ pub(crate) async fn colab_view() -> crate::colab::ColabView {
         .unwrap_or_else(|_| crate::colab::ColabView::failed(None))
 }
 
+/// AI 資源表：Claude in Chrome 讀到的 Flow 點數（沒有就 null）
+#[tauri::command]
+pub(crate) fn flow_credits_view() -> Option<crate::flowcredits::FlowCredits> {
+    crate::flowcredits::view()
+}
+
 #[derive(Serialize)]
 pub(crate) struct AccountDto {
     key: String,

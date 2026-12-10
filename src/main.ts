@@ -28,7 +28,8 @@ import { getClaudeStatusline, getTerminalLine } from "./views/claudeStatus";
 import { dismissModelChange, getModelWatch, reportModelChange, type ModelWatchState } from "./views/modelWatch";
 import { bindFeatureEvents, type FeatureState } from "./featureEvents";
 import { createPanel, hasDraft } from "./panel";
-import { planPending, repaintPlanMain, startPlan } from "./planFeature";
+import { getPlanView, planPending, repaintPlanMain, startPlan } from "./planFeature";
+import { bindResourcesEvents, renderResources, type FlowCredits } from "./views/resources";
 import { fetchColabView, fetchGCreditsView, type ColabView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
 
 applyLang(dict === zhTW);
@@ -54,6 +55,7 @@ let mwReportPending = false;
 const ext: FeatureState = { claudeStatus: null, csInstalling: null, csFailed: null, modelWatch: null, mwChecking: false, term: null };
 let gcreditsView: GCreditsView | null = null;
 let colabView: ColabView | null = null;
+let flowCredits: FlowCredits | null = null;
 let gcUi: GCreditsUiState = { connecting: false, syncing: false, error: null };
 
 async function openUpdate() {
@@ -171,6 +173,7 @@ function render() {
   $("view-update").hidden = view !== "update";
   $("view-report").hidden = view !== "report";
   $("view-reports").hidden = view !== "reports";
+  $("view-resources").hidden = view !== "resources";
   applyDots();
   panel.sync();
   if (view === "report") {
@@ -190,6 +193,11 @@ function render() {
   }
   if (view === "update") {
     renderUpdate(upd);
+    fit();
+    return;
+  }
+  if (view === "resources") {
+    renderResources({ plan: getPlanView(), gcredits: gcreditsView, colab: colabView, flow: flowCredits, now: Math.floor(Date.now() / 1000) });
     fit();
     return;
   }
@@ -224,6 +232,14 @@ bindSettingsEvents(
     fit,
   },
 );
+bindResourcesEvents({
+  setView: (v) => {
+    view = v;
+    // 打開資源表時重讀一次 Flow 點數（Claude in Chrome 剛寫入的也看得到）
+    if (v === "resources") void invoke<FlowCredits | null>("flow_credits_view").then((f) => { flowCredits = f; if (view === "resources") render(); }).catch(() => {});
+  },
+  render,
+});
 bindUpdateEvents({
   getView: () => view,
   setView: (v) => { view = v; },
@@ -334,4 +350,4 @@ function refreshColab() {
 refreshColab();
 setInterval(refreshColab, 300_000);
 // 重置倒數每 30 秒重畫一次（不重新查詢）
-setInterval(() => { if (view === "main") render(); }, 30_000);
+setInterval(() => { if (view === "main" || view === "resources") render(); }, 30_000);

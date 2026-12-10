@@ -867,7 +867,8 @@ pub(crate) fn open_notification_settings() -> bool {
 /// 用預設瀏覽器開官方用量頁。只開寫死的兩個網址，不接受其他值
 #[tauri::command]
 pub(crate) fn open_usage_page(url: String) -> bool {
-    let Some(target) = [CLAUDE_USAGE_URL, CODEX_USAGE_URL].into_iter().find(|u| *u == url) else { return false };
+    // 白名單：Claude／Codex 用量頁＋AI 資源表的官方連結
+    let Some(target) = [CLAUDE_USAGE_URL, CODEX_USAGE_URL].into_iter().chain(crate::flowcredits::RESOURCE_URLS).find(|u| *u == url) else { return false };
     let mut cmd = std::process::Command::new("explorer.exe");
     cmd.arg(target);
     #[cfg(windows)]

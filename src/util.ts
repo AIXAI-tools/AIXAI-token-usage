@@ -66,7 +66,7 @@ export type UpdateState = {
 export type ReplyDto = { rid: string; kind: string; version: string; text: string; urls: string[]; created: string; unread: boolean; can_update: boolean };
 export type ReportDto = { id: string; title: string; ts: number; want_reply: boolean; replies: ReplyDto[] };
 export type Prepare = { sys: string; status: string; log: string; log_kb: number; shot_b64?: string | null; shot_kb: number };
-export type ViewName = "main" | "settings" | "update" | "report" | "reports";
+export type ViewName = "main" | "settings" | "update" | "report" | "reports" | "resources";
 
 // ---- 語言：預設跟隨系統，之後以 Rust 端設定為準（右鍵選單可切換） ----
 export { zhTW };

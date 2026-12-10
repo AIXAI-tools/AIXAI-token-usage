@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/src/plan.css">
   <link rel="stylesheet" href="/src/credits.css">
   <link rel="stylesheet" href="/src/gcredits.css">
+  <link rel="stylesheet" href="/src/resources.css">
 </head>
 <body>
   <main id="panel" class="panel">
@@ -16,6 +17,9 @@
       <img class="logo" src="/app-icon.png" alt="" width="20" height="20">
       <span class="title">AIXAI Token Usage</span>
       <button id="mode" class="pill" type="button"></button>
+      <button id="res-open" class="icon-btn" type="button">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"></path></svg>
+      </button>
       <button id="refresh" class="icon-btn" type="button">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6"></path><path d="M13 2.5v2.5h-2.5"></path></svg>
       </button>
@@ -35,6 +39,7 @@
     <div id="view-update" hidden></div>
     <div id="view-report" hidden></div>
     <div id="view-reports" hidden></div>
+    <div id="view-resources" hidden></div>
   </main>
   <script type="module" src="/src/main.ts"></script>
 </body>

@@ -1,0 +1,15 @@
+/* AI 資源表（子頁） */
+.res-sec { border-top: 1px solid var(--line); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+.res-sec h3 { margin: 0; font-size: 11px; font-weight: 600; color: var(--muted); }
+.res-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; font-size: 12px; }
+.res-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.res-name b, .res-val b { font-weight: 600; }
+.res-val { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.res-val.muted { color: var(--muted); }
+.res-sub { margin-top: -4px; color: var(--muted); font-size: 11px; line-height: 1.35; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; }
+.res-sub a { color: var(--blue); text-decoration: none; }
+.res-sub a:hover { text-decoration: underline; }
+.res-tag { font-size: 10px; padding: 0 6px; border-radius: 99px; white-space: nowrap; }
+.res-tag.auto { background: var(--tag-ok-bg); color: var(--tag-ok-fg); }
+.res-tag.mute { background: var(--tag-mute-bg); color: var(--tag-mute-fg); }
+.res-foot { border-top: 1px solid var(--line); padding: 6px 12px 8px; font-size: 11px; color: var(--muted); }

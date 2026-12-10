@@ -12,6 +12,7 @@ mod credits;
 mod credstore;
 pub mod gauth;
 mod feedback;
+mod flowcredits;
 mod gbilling;
 mod gcredits;
 mod history;
@@ -87,6 +88,7 @@ pub fn run() {
             commands::gcredits_open_billing,
             commands::gcredits_open_credits,
             commands::colab_view,
+            commands::flow_credits_view,
             updater::get_update_state,
             updater::check_update_cmd,
             updater::install_update_cmd,
