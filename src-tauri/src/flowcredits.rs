@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// 資源表上的官方連結（open_usage_page 白名單；要和前端 RESOURCE_URLS 一致）
-pub(crate) const RESOURCE_URLS: [&str; 3] = [
+pub(crate) const RESOURCE_URLS: [&str; 2] = [
     "https://one.google.com/ai/activity",
-    "https://jules.google",
     "https://stitch.withgoogle.com",
 ];
 

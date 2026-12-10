@@ -1,6 +1,6 @@
 // AI 資源表（子頁）：一頁列出各平台的額度、重置、AItoken 怎麼讀到。
 // 數字只沿用主畫面已讀到的資料（plan view、Google 抵免額、Colab），不新增讀取；
-// 官方沒有讀取方式的（Flow、Jules）只顯示說明＋官方連結，不顯示數字、不讓使用者手填。
+// 官方沒有讀取方式的（Flow）只顯示說明＋官方連結，不顯示數字、不讓使用者手填。
 import { invoke } from "@tauri-apps/api/core";
 import { $, closeBtn, esc, formatRemaining, hhmm, mmdd, t, type ViewName } from "../util";
 import { colabStatusHtml, connectGCredits, fetchGCreditsView, formatMoney, gcreditsExtraHtml, openGCreditsBilling, openGCreditsCredits, type ColabView, type GCreditsView } from "./gcredits";
@@ -9,7 +9,6 @@ import type { PlanView, ProviderId } from "./planTypes";
 /** 這些網址要和 Rust 端 open_usage_page 的白名單一致 */
 export const RESOURCE_URLS = {
   flow: "https://one.google.com/ai/activity",
-  jules: "https://jules.google",
   stitch: "https://stitch.withgoogle.com",
 } as const;
 
@@ -118,9 +117,7 @@ function flowItem(f: FlowCredits | null, nowSec: number): string {
 
 export function resourcesHtml(v: ResourcesInput): string {
   const auto = [...providerItems(v), gcreditsItem(v.gcredits), colabItem(v.colab), flowItem(v.flow, v.now)].join("");
-  const manual = [
-    item("<b>Jules</b>", "—", [`<span>${esc(t("res.jules_rule"))}</span>${link(RESOURCE_URLS.jules, t("res.open"))}`], true),
-  ].join("");
+  // Jules 已於 2026-12-31 停止服務（11-11 起唯讀），12-10 拿掉；「讀不到數字」區只剩它，一起拿掉
   const tools = [
     item(esc("Chrome DevTools MCP"), esc(t("res.free")), [], true),
     item(esc(t("res.stitch")), esc(t("res.unused")), [link(RESOURCE_URLS.stitch, t("res.open"))], true),
@@ -132,7 +129,6 @@ export function resourcesHtml(v: ResourcesInput): string {
     ${closeBtn()}
   </header>
   <section class="res-sec"><h3>${esc(t("res.sec_auto"))}</h3>${auto}</section>
-  <section class="res-sec"><h3>${esc(t("res.sec_manual"))}</h3>${manual}</section>
   <section class="res-sec"><h3>${esc(t("res.sec_tools"))}</h3>${tools}</section>
   <div class="res-foot">${esc(t("res.foot"))}</div>`;
 }
