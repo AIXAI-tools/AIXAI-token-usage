@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Release 先呼叫這份檢查，沒過就不編譯、不建 Release（2026-12-10：CI 連紅 3 版沒人發現）
+  workflow_call:
 
 permissions:
   contents: read
