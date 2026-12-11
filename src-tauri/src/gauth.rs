@@ -15,6 +15,8 @@ const SCOPE: &str = "https://www.googleapis.com/auth/bigquery.readonly";
 const CLIENT_ID: Option<&str> = option_env!("AITOKEN_GOOGLE_CLIENT_ID");
 const CLIENT_SECRET: Option<&str> = option_env!("AITOKEN_GOOGLE_CLIENT_SECRET");
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+/// 單一連線多久沒送資料就放棄、改等下一條（瀏覽器預連線可能一直閒置）
+const CALLBACK_IDLE: Duration = Duration::from_secs(2);
 static OPERATION: Mutex<()> = Mutex::new(());
 static ACCESS: Mutex<Option<CachedToken>> = Mutex::new(None);
 
@@ -130,9 +132,9 @@ fn read_request_line(stream: &mut TcpStream, deadline: Instant) -> Result<String
     let mut line = Vec::new();
     while line.len() < 8192 {
         let remaining = deadline.checked_duration_since(Instant::now()).ok_or("login_timeout")?;
-        stream.set_read_timeout(Some(remaining.min(Duration::from_secs(10)))).map_err(|_| "callback_io")?;
+        stream.set_read_timeout(Some(remaining.min(CALLBACK_IDLE))).map_err(|_| "callback_io")?;
         let mut byte = [0];
-        if stream.read(&mut byte).map_err(|_| "callback_io")? == 0 { return Err("callback_request".into()); }
+        if stream.read(&mut byte).map_err(|_| "callback_io")? == 0 { return Err("callback_closed".into()); }
         line.push(byte[0]);
         if byte[0] == b'\n' { return String::from_utf8(line).map_err(|_| "callback_encoding".into()); }
     }
@@ -146,7 +148,11 @@ fn receive_callback(listener: TcpListener, state: &str, timeout: Duration) -> Re
         if Instant::now() >= deadline { return Err("login_timeout".into()); }
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // Windows 上接受的連線會繼承監聽端的非阻塞模式，不改回來 read 會立刻 WouldBlock
+                if stream.set_nonblocking(false).is_err() { continue; }
                 let result = read_callback(&mut stream, deadline, state);
+                // 瀏覽器預連線（沒送資料就閒置或關閉）不是回呼，略過繼續等真正的請求
+                if matches!(result.as_ref().map_err(String::as_str), Err("callback_io" | "callback_closed")) { continue; }
                 let status = if result.is_ok() { "200 OK" } else { "400 Bad Request" };
                 let body = "<!doctype html><meta charset=\"utf-8\"><title>AItoken</title><p>可以關閉此分頁，返回 AItoken。<br>You can close this tab and return to AItoken.</p>";
                 let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -420,6 +426,27 @@ mod tests {
         assert!(!response.contains("code=fake"));
         assert_eq!(thread.join().unwrap(), Ok("fake".into()));
         assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn loopback_ignores_browser_preconnect_and_late_data() {
+        // Edge 會先開一條不送資料的預連線；真正的請求也可能晚幾十毫秒才送到（2026-12-11 callback_io）
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || receive_callback(listener, "test", Duration::from_secs(10)));
+        let idle = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(idle);
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        client.write_all(b"GET /?code=fake&state=test HTTP/1.1\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        client.write_all(b"Host: 127.0.0.1\r\n\r\n").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(thread.join().unwrap(), Ok("fake".into()));
     }
 
     #[test]

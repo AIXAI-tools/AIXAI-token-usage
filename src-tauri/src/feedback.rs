@@ -1,4 +1,4 @@
-// 回報：依 feedback-relay 協定（002.Projects/_ProjectFactory/feedback-relay/PROTOCOL.md）送到開發者。
+// 回報：依 feedback-relay 協定（00.系統/ProjectFactory/feedback-relay/PROTOCOL.md）送到開發者。
 // 安全：
 //  - 對外只連 HOSTS（https、精確網域）；Apps Script 的 302 轉址手動處理，每一跳都檢查白名單、最多 5 跳
 //  - 送出內容只有使用者按下「直接送出」時才組出；診斷附件逐項可取消
