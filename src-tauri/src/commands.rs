@@ -71,6 +71,28 @@ pub(crate) fn flow_credits_view() -> Option<crate::flowcredits::FlowCredits> {
     crate::flowcredits::view()
 }
 
+/// 雲端助理頁：Manus（官方 API 多帳號）＋Muse（本機記錄檔）
+#[tauri::command]
+pub(crate) async fn cloud_assist_view() -> crate::cloudassist::CloudAssistView {
+    tauri::async_runtime::spawn_blocking(crate::cloudassist::view)
+        .await
+        .unwrap_or_else(|_| crate::cloudassist::CloudAssistView { manus: vec![], muse: vec![] })
+}
+
+#[tauri::command]
+pub(crate) async fn manus_add(label: String, key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::manus::add(label, key))
+        .await
+        .map_err(|_| "network".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn manus_remove(label: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::manus::remove(label))
+        .await
+        .map_err(|_| "credential_delete".to_string())?
+}
+
 #[derive(Serialize)]
 pub(crate) struct AccountDto {
     key: String,

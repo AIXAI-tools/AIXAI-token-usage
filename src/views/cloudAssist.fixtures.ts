@@ -1,0 +1,136 @@
+// 開發預覽假資料：網址帶 ?cafixture=single|multi|empty|auth 時使用。
+// 不含任何真實金鑰。
+import type { CloudAssistView } from "./cloudAssist";
+
+export type CloudFixtureName = "single" | "multi" | "empty" | "auth";
+
+export function readCloudFixture(): CloudFixtureName | null {
+  const v = new URLSearchParams(location.search).get("cafixture");
+  if (v === "single" || v === "multi" || v === "empty" || v === "auth") return v;
+  return null;
+}
+
+export function cloudFixtureData(name: CloudFixtureName, nowSec: number): CloudAssistView {
+  const day = 86400;
+  const hour = 3600;
+  const next8am = nowSec + 19 * hour + 48 * 60;
+  if (name === "empty") return { manus: [], muse: [] };
+  if (name === "single") {
+    return {
+      muse: [
+        {
+          label: "ist7",
+          plan: "免費方案",
+          weekly_used_pct: 13,
+          weekly_reset: nowSec + 3 * day + 23 * hour,
+          extra_left: 7_000_000_000,
+          checked_at: nowSec - 7 * 60,
+          active: true,
+        },
+      ],
+      manus: [
+        {
+          label: "ist7",
+          state: "ok",
+          total_credits: 1240,
+          refresh_credits: 300,
+          max_refresh_credits: 300,
+          next_refresh: next8am,
+          checked_at: nowSec - 60,
+          active: true,
+        },
+      ],
+    };
+  }
+  if (name === "auth") {
+    return {
+      muse: [
+        {
+          label: "ist7",
+          plan: "免費方案",
+          weekly_used_pct: 13,
+          weekly_reset: nowSec + 3 * day + 23 * hour,
+          extra_left: 7_000_000_000,
+          checked_at: nowSec - 7 * 60,
+          active: true,
+        },
+      ],
+      manus: [
+        {
+          label: "ist7",
+          state: "auth",
+          total_credits: 1240,
+          refresh_credits: 300,
+          max_refresh_credits: 300,
+          next_refresh: next8am,
+          checked_at: nowSec - 3 * hour,
+          active: false,
+        },
+        {
+          label: "aixa",
+          state: "ok",
+          total_credits: 300,
+          refresh_credits: 300,
+          max_refresh_credits: 300,
+          next_refresh: next8am,
+          checked_at: nowSec - 60,
+          active: true,
+        },
+      ],
+    };
+  }
+  // multi：Muse 3 個（含一個已過重設＋超過 7 天未讀、一個 92%），Manus 2 個（含一個低於 300）
+  return {
+    muse: [
+      {
+        label: "aixa",
+        plan: "免費方案",
+        weekly_used_pct: 40,
+        weekly_reset: nowSec - 1 * day,
+        extra_left: 2_000_000_000,
+        checked_at: nowSec - 9 * day,
+        active: false,
+      },
+      {
+        label: "ist7",
+        plan: "免費方案",
+        weekly_used_pct: 13,
+        weekly_reset: nowSec + 3 * day + 23 * hour,
+        extra_left: 7_000_000_000,
+        checked_at: nowSec - 7 * 60,
+        active: true,
+      },
+      {
+        label: "zen",
+        plan: "免費方案",
+        weekly_used_pct: 92,
+        weekly_reset: nowSec + 1 * day + 4 * hour,
+        extra_left: 0,
+        checked_at: nowSec - 2 * hour,
+        active: false,
+      },
+    ],
+    manus: [
+      {
+        label: "ist7",
+        state: "ok",
+        total_credits: 1240,
+        refresh_credits: 300,
+        max_refresh_credits: 300,
+        next_refresh: next8am,
+        checked_at: nowSec - 60,
+        active: true,
+      },
+      {
+        label: "aixa",
+        state: "ok",
+        total_credits: 180,
+        refresh_credits: 180,
+        max_refresh_credits: 300,
+        next_refresh: next8am,
+        checked_at: nowSec - 60,
+        active: false,
+      },
+    ],
+  };
+}

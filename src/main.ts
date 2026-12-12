@@ -31,6 +31,14 @@ import { createPanel, hasDraft } from "./panel";
 import { getPlanView, planPending, startPlan } from "./planFeature";
 import { bindResourcesEvents, renderResources, type FlowCredits } from "./views/resources";
 import { fetchColabView, fetchGCreditsView, type ColabView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
+import {
+  bindCloudAssistEvents,
+  fetchCloudAssistView,
+  renderCloudAssist,
+  type CloudAssistView,
+  type CloudSettingsUi,
+} from "./views/cloudAssist";
+import { cloudFixtureData, readCloudFixture } from "./views/cloudAssist.fixtures";
 
 applyLang(dict === zhTW);
 let showUsed = load<boolean>("showUsed", false);
@@ -57,6 +65,15 @@ let gcreditsView: GCreditsView | null = null;
 let colabView: ColabView | null = null;
 let flowCredits: FlowCredits | null = null;
 let gcUi: GCreditsUiState = { connecting: false, syncing: false, error: null };
+const caFixture = readCloudFixture();
+let cloudView: CloudAssistView = caFixture ? cloudFixtureData(caFixture, Math.floor(Date.now() / 1000)) : { manus: [], muse: [] };
+let cloudUi: CloudSettingsUi = { adding: false, saving: false, label: "", error: null };
+
+async function refreshCloud() {
+  const now = Math.floor(Date.now() / 1000);
+  cloudView = caFixture ? cloudFixtureData(caFixture, now) : await fetchCloudAssistView();
+  if (view === "cloud" || view === "settings") render();
+}
 
 async function openUpdate() {
   upd = await invoke<UpdateState>("get_update_state").catch(() => upd);
@@ -129,7 +146,7 @@ function renderSettings() {
   const claudeSources = Object.fromEntries(
     snapshot.providers.filter((p) => p.id === "claude").map((p) => [p.key, { source: p.source, as_of: p.as_of }]),
   );
-  renderSettingsView({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, claudeSources, gcredits: gcreditsView, gcUi });
+  renderSettingsView({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, claudeSources, gcredits: gcreditsView, gcUi, cloudManus: cloudView.manus, cloudUi });
 }
 
 async function loadHint() {
@@ -144,6 +161,7 @@ async function openSettings() {
     getClaudeStatusline().then((cs) => { if (cs) ext.claudeStatus = cs; }),
     getTerminalLine().then((tl) => { if (tl) ext.term = tl; }),
     fetchGCreditsView().then((v) => { if (v) gcreditsView = v; }),
+    refreshCloud(),
   ]);
   view = "settings";
   $("view-settings").innerHTML = ""; // 重新打開時從最上面開始（不沿用上次的捲動位置）
@@ -174,6 +192,7 @@ function render() {
   $("view-report").hidden = view !== "report";
   $("view-reports").hidden = view !== "reports";
   $("view-resources").hidden = view !== "resources";
+  $("view-cloud").hidden = view !== "cloud";
   applyDots();
   panel.sync();
   if (view === "report") {
@@ -201,6 +220,11 @@ function render() {
     fit();
     return;
   }
+  if (view === "cloud") {
+    renderCloudAssist(cloudView, Math.floor(Date.now() / 1000));
+    fit();
+    return;
+  }
   renderMain(snapshot, showUsed, collapsed, ext.modelWatch, ext.csInstalling, ext.csFailed);
   fit();
 }
@@ -218,7 +242,7 @@ bindMainEvents({
 });
 
 bindSettingsEvents(
-  () => ({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, gcredits: gcreditsView, gcUi }),
+  () => ({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, gcredits: gcreditsView, gcUi, cloudManus: cloudView.manus, cloudUi }),
   {
     setSettings: (s) => { settings = s; },
     setAddPlatform: (p) => { addPlatform = p; },
@@ -229,6 +253,8 @@ bindSettingsEvents(
     openReport,
     setGCredits: (v) => { gcreditsView = v; },
     setGCUi: (u) => { gcUi = { ...gcUi, ...u }; },
+    setCloudUi: (u) => { cloudUi = { ...cloudUi, ...u }; },
+    refreshCloud,
     fit,
   },
 );
@@ -239,6 +265,15 @@ bindResourcesEvents({
     view = v;
     // 打開資源表時重讀一次 Flow 點數（Claude in Chrome 剛寫入的也看得到）
     if (v === "resources") void invoke<FlowCredits | null>("flow_credits_view").then((f) => { flowCredits = f; if (view === "resources") render(); }).catch(() => {});
+  },
+  render,
+});
+bindCloudAssistEvents({
+  openSettings,
+  refresh: refreshCloud,
+  setView: (v) => {
+    view = v;
+    if (v === "cloud") void refreshCloud();
   },
   render,
 });
@@ -320,7 +355,8 @@ void syncSettings().then(async () => {
   // 測試用：AITOKEN_START_VIEW=settings 直接進設定頁
   await panel.start(); // 只放回回報草稿，頁面一律從主畫面開始
   const sv0 = await invoke<string>("start_view").catch(() => "");
-  if (sv0 === "settings") await openSettings();
+  if (caFixture) { view = "cloud"; render(); }
+  else if (sv0 === "settings") await openSettings();
   else if (sv0 === "update") await openUpdate();
   else if (sv0 === "report") { await invoke("capture_panel_shot").catch(() => {}); await openReport(); }
   else if (sv0 === "reports") await openReports();
@@ -349,4 +385,4 @@ function refreshColab() {
 refreshColab();
 setInterval(refreshColab, 300_000);
 // 重置倒數每 30 秒重畫一次（不重新查詢）
-setInterval(() => { if (view === "main" || view === "resources") render(); }, 30_000);
+setInterval(() => { if (view === "main" || view === "resources" || view === "cloud") render(); }, 30_000);

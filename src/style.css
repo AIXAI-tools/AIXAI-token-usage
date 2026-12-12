@@ -56,7 +56,9 @@ html, body {
 }
 button { font-family: inherit; color: inherit; }
 .panel { display: flex; flex-direction: column; border: 1px solid var(--line); }
-.head { display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 12px; }
+.head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 12px; }
+/* 頁首 4 顆圖示（雲端助理、資源表、更新、設定）：縮窄讓中文 336px 標題維持 2 行 */
+.head .icon-btn { width: 24px; }
 .logo { border-radius: 4px; }
 .title { flex-grow: 1; font-size: 14px; font-weight: 600; }
 .pill { white-space: nowrap; height: 26px; padding: 0 8px; border: 1px solid var(--btn-line); background: var(--btn); border-radius: 6px; font-size: 12px; cursor: pointer; }

@@ -12,6 +12,7 @@ import {
   type GCreditsUiState,
   type GCreditsView,
 } from "./gcredits";
+import { cloudSettingsHtml, manusErrorMsg, type CloudSettingsUi, type ManusAccount } from "./cloudAssist";
 
 export type SettingsState = {
   settings: Settings | null;
@@ -29,6 +30,8 @@ export type SettingsState = {
   claudeSources?: ClaudeSources;
   gcredits?: GCreditsView | null;
   gcUi?: GCreditsUiState;
+  cloudManus?: ManusAccount[];
+  cloudUi?: CloudSettingsUi;
 };
 
 export function platformName(p: string): string {
@@ -88,6 +91,7 @@ export function settingsHtml(s: Settings, st: SettingsState): string {
     </section>
     ${claudeStatusSectionHtml(st.claudeStatus ?? null, accountNames, st.csInstalling ?? null, st.csFailed ?? null, st.term ?? null, st.claudeSources ?? {})}
     ${gcreditsSettingsHtml(st.gcredits, st.gcUi ?? { connecting: false, syncing: false, error: null })}
+    ${cloudSettingsHtml(st.cloudManus ?? [], st.cloudUi ?? { adding: false, saving: false, label: "", error: null })}
     <section class="sec">
       <h3>${esc(t("settings.notify"))}</h3>
       <div class="srow"><span class="grow">${esc(t("settings.notify_below"))}</span><select id="thr">${thr}</select></div>
@@ -121,6 +125,8 @@ export function bindSettingsEvents(
     openReport: () => Promise<void>;
     setGCredits: (v: GCreditsView | null) => void;
     setGCUi: (u: Partial<GCreditsUiState>) => void;
+    setCloudUi: (u: Partial<CloudSettingsUi>) => void;
+    refreshCloud: () => Promise<void>;
     fit: () => void;
   },
 ) {
@@ -214,6 +220,48 @@ export function bindSettingsEvents(
           if (v) actions.setGCredits(v);
         }
         actions.setGCUi({ error: null });
+        rerender();
+        actions.fit();
+      });
+    }
+    const caUrl = el.closest<HTMLElement>("#cloud-settings [data-cloud-url]")?.dataset.cloudUrl;
+    if (caUrl) {
+      e.preventDefault();
+      void invoke("open_usage_page", { url: caUrl }).catch(() => {});
+      return;
+    }
+    const caRm = el.closest<HTMLElement>("#cloud-settings [data-cloud-rm]")?.dataset.cloudRm;
+    if (caRm) {
+      e.preventDefault();
+      void invoke("manus_remove", { label: caRm }).then(() => actions.refreshCloud()).catch(() => {});
+      return;
+    }
+    const caAct = el.closest<HTMLElement>("#cloud-settings [data-cloud-set]")?.dataset.cloudSet;
+    if (caAct === "open-add") {
+      actions.setCloudUi({ adding: true, saving: false, error: null });
+      rerender();
+      actions.fit();
+    } else if (caAct === "cancel") {
+      const k = document.getElementById("ca-key") as HTMLInputElement | null;
+      if (k) k.value = "";
+      actions.setCloudUi({ adding: false, saving: false, label: "", error: null });
+      rerender();
+      actions.fit();
+    } else if (caAct === "save") {
+      const labelEl = document.getElementById("ca-label") as HTMLInputElement | null;
+      const keyEl = document.getElementById("ca-key") as HTMLInputElement | null;
+      const label = labelEl?.value.trim() ?? "";
+      const key = keyEl?.value ?? "";
+      if (keyEl) keyEl.value = "";
+      actions.setCloudUi({ label, saving: true, error: null });
+      rerender();
+      void invoke("manus_add", { label, key }).then(async () => {
+        actions.setCloudUi({ adding: false, saving: false, label: "", error: null });
+        await actions.refreshCloud();
+        rerender();
+        actions.fit();
+      }).catch((err) => {
+        actions.setCloudUi({ saving: false, label, error: manusErrorMsg(String(err)) });
         rerender();
         actions.fit();
       });

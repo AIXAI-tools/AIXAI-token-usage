@@ -4,6 +4,7 @@ mod applog;
 mod cache;
 mod claude;
 mod claude_cli;
+mod cloudassist;
 mod codex;
 mod colab;
 mod commands;
@@ -16,9 +17,11 @@ mod flowcredits;
 mod gbilling;
 mod gcredits;
 mod history;
+mod manus;
 mod model;
 mod models;
 mod modelusage;
+mod museusage;
 mod notify;
 mod plan_types;
 mod pace;
@@ -89,6 +92,9 @@ pub fn run() {
             commands::gcredits_open_credits,
             commands::colab_view,
             commands::flow_credits_view,
+            commands::cloud_assist_view,
+            commands::manus_add,
+            commands::manus_remove,
             updater::get_update_state,
             updater::check_update_cmd,
             updater::install_update_cmd,

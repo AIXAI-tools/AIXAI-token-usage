@@ -149,7 +149,7 @@ export function renderMain(
   csFailed: { id: string; error: string } | null = null,
 ) {
   $("mode").textContent = showUsed ? t("mode.used") : t("mode.left");
-  for (const [id, key] of [["res-open", "res.title"], ["refresh", "refresh"], ["gear", "settings.title"]] as const) {
+  for (const [id, key] of [["cloud-open", "cloud.title"], ["res-open", "res.title"], ["refresh", "refresh"], ["gear", "settings.title"]] as const) {
     $(id).setAttribute("aria-label", t(key));
     $(id).setAttribute("title", t(key));
   }

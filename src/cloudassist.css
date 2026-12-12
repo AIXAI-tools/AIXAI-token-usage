@@ -1,0 +1,106 @@
+/* 雲端助理頁（子頁，視覺沿用 resources.css 與主畫面 .rows） */
+.ca-dim { opacity: .45; }
+.ca-grp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+.ca-grp:hover { opacity: .88; }
+.ca-grp + .ca-grp, .ca-accts + .ca-grp, .res-sub + .ca-grp { margin-top: 4px; }
+.ca-grp .ca-cnt { color: var(--muted); font-size: 11px; font-weight: 400; }
+.ca-val-o { color: var(--orange-text); }
+.ca-accts {
+  display: grid;
+  grid-template-columns: max-content minmax(50px, 1fr) max-content max-content;
+  column-gap: 8px;
+  row-gap: 4px;
+  align-items: center;
+  font-size: 11.5px;
+  padding-left: 12px;
+}
+.ca-acct-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  border: 0;
+  background: none;
+  padding: 1px 4px 1px 2px;
+  margin-left: -2px;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.ca-acct-btn:hover { background: var(--hover); }
+.ca-acct-btn.on { background: rgba(52, 168, 83, 0.14); }
+.ca-dt {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  background: var(--grey);
+  margin-right: 6px;
+  flex: none;
+}
+.ca-dt.g { background: #34a853; }
+.ca-mini {
+  height: 5px;
+  background: var(--track);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.ca-mini i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+  border-radius: 99px;
+}
+.ca-mini i.o { background: var(--orange); }
+.ca-pct { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ca-pct.o { color: var(--orange-text); }
+.ca-rs { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 11px; }
+.ca-rs a { color: var(--blue); text-decoration: none; }
+.ca-rs a:hover { text-decoration: underline; }
+.ca-det {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 0 0 2px 13px;
+  display: flex;
+  gap: 2px 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.ca-det a { color: var(--blue); text-decoration: none; }
+.ca-det a:hover { text-decoration: underline; }
+.ca-bar {
+  height: 4px;
+  background: var(--track);
+  border-radius: 99px;
+  overflow: hidden;
+  margin-top: -2px;
+}
+.ca-bar i { display: block; height: 100%; background: var(--blue); border-radius: 99px; }
+.ca-bar i.o { background: var(--orange); }
+/* 設定頁：雲端助理帳號 */
+.ca-set-row { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.ca-set-plat { width: 46px; flex: none; color: var(--muted); font-size: 11.5px; }
+.ca-set-info { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ca-set-form { display: flex; flex-direction: column; gap: 6px; padding-left: 52px; }
+.ca-set-inputs { display: flex; gap: 6px; }
+.ca-set-inputs input { min-width: 0; }
+.ca-set-inputs .ca-in-label { width: 112px; flex: none; }
+.ca-set-inputs .ca-in-key { flex: 1; }
+.ca-set-btns { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ca-set-err { color: var(--red); font-size: 11.5px; }

@@ -1,9 +1,32 @@
 //! Google refresh token 唯一持久化位置：Windows 認證管理員。
 pub const TARGET: &str = "AItoken/google-billing";
+const MANUS_PREFIX: &str = "AItoken/manus/";
 
 pub fn read() -> Result<Option<String>, String> { platform::read(TARGET) }
 pub fn write(secret: &str) -> Result<(), String> { platform::write(TARGET, secret) }
 pub fn delete() -> Result<(), String> { platform::delete(TARGET) }
+
+fn check_manus_target(t: &str) -> Result<(), String> {
+    if !t.starts_with(MANUS_PREFIX) || t.len() == MANUS_PREFIX.len() {
+        return Err("credential_target".into());
+    }
+    Ok(())
+}
+
+pub fn read_target(t: &str) -> Result<Option<String>, String> {
+    check_manus_target(t)?;
+    platform::read(t)
+}
+
+pub fn write_target(t: &str, s: &str) -> Result<(), String> {
+    check_manus_target(t)?;
+    platform::write(t, s)
+}
+
+pub fn delete_target(t: &str) -> Result<(), String> {
+    check_manus_target(t)?;
+    platform::delete(t)
+}
 
 #[cfg(windows)]
 mod platform {
@@ -86,5 +109,19 @@ mod tests {
         platform::delete(&target).unwrap();
         assert_eq!(platform::read(&target).unwrap(), None);
         platform::delete(&target).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    #[test]
+    fn target_rejects_non_manus_prefix() {
+        for bad in ["", "AItoken/google-billing", "AItoken/manus", "AItoken/manus/", "other/manus/ist7"] {
+            assert_eq!(read_target(bad).unwrap_err(), "credential_target", "read {bad}");
+            assert_eq!(write_target(bad, "secret").unwrap_err(), "credential_target", "write {bad}");
+            assert_eq!(delete_target(bad).unwrap_err(), "credential_target", "delete {bad}");
+        }
     }
 }

@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/src/credits.css">
   <link rel="stylesheet" href="/src/gcredits.css">
   <link rel="stylesheet" href="/src/resources.css">
+  <link rel="stylesheet" href="/src/cloudassist.css">
 </head>
 <body>
   <main id="panel" class="panel">
@@ -17,6 +18,9 @@
       <img class="logo" src="/app-icon.png" alt="" width="20" height="20">
       <span class="title">AIXAI Token Usage</span>
       <button id="mode" class="pill" type="button"></button>
+      <button id="cloud-open" class="icon-btn" type="button">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6A4 4 0 0 0 4.2 7 2.8 2.8 0 0 0 4.5 12.5z"></path></svg>
+      </button>
       <button id="res-open" class="icon-btn" type="button">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"></path></svg>
       </button>
@@ -40,6 +44,7 @@
     <div id="view-report" hidden></div>
     <div id="view-reports" hidden></div>
     <div id="view-resources" hidden></div>
+    <div id="view-cloud" hidden></div>
   </main>
   <script type="module" src="/src/main.ts"></script>
 </body>
