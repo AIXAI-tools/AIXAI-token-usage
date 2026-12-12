@@ -1,4 +1,4 @@
-// 開發預覽假資料：網址帶 ?cafixture=single|multi|empty|auth 時使用。
+// 開發預覽假資料：網址帶 ?cafixture=single|multi|empty|auth 時使用；?duetui=reading|failed 預覽 Duet 讀取狀態。
 // 不含任何真實金鑰。
 import type { CloudAssistView } from "./cloudAssist";
 
@@ -14,9 +14,10 @@ export function cloudFixtureData(name: CloudFixtureName, nowSec: number): CloudA
   const day = 86400;
   const hour = 3600;
   const next8am = nowSec + 19 * hour + 48 * 60;
-  if (name === "empty") return { manus: [], muse: [] };
+  if (name === "empty") return { manus: [], muse: [], duet: null };
   if (name === "single") {
     return {
+      duet: { weekly_used: 1.67, weekly_limit: 500, day_used: 1.67, day_limit: 75, weekly_reset: nowSec + 4 * day + 15 * hour, checked_at: nowSec - 3 * 60 },
       muse: [
         {
           label: "ist7",
@@ -44,6 +45,7 @@ export function cloudFixtureData(name: CloudFixtureName, nowSec: number): CloudA
   }
   if (name === "auth") {
     return {
+      duet: { weekly_used: 420, weekly_limit: 500, day_used: null, day_limit: null, weekly_reset: nowSec - hour, checked_at: nowSec - 6 * day },
       muse: [
         {
           label: "ist7",
@@ -81,6 +83,7 @@ export function cloudFixtureData(name: CloudFixtureName, nowSec: number): CloudA
   }
   // multi：Muse 3 個（含一個已過重設＋超過 7 天未讀、一個 92%），Manus 2 個（含一個低於 300）
   return {
+    duet: null,
     muse: [
       {
         label: "aixa",

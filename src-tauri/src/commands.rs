@@ -76,7 +76,7 @@ pub(crate) fn flow_credits_view() -> Option<crate::flowcredits::FlowCredits> {
 pub(crate) async fn cloud_assist_view() -> crate::cloudassist::CloudAssistView {
     tauri::async_runtime::spawn_blocking(crate::cloudassist::view)
         .await
-        .unwrap_or_else(|_| crate::cloudassist::CloudAssistView { manus: vec![], muse: vec![] })
+        .unwrap_or_else(|_| crate::cloudassist::CloudAssistView { manus: vec![], muse: vec![], duet: None })
 }
 
 #[tauri::command]

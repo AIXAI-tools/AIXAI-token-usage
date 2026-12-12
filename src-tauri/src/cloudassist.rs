@@ -14,12 +14,14 @@ pub(crate) const LINKS: [&str; 5] = [
 pub struct CloudAssistView {
     pub manus: Vec<crate::manus::ManusAccount>,
     pub muse: Vec<crate::museusage::MuseAccount>,
+    pub duet: Option<crate::duetocr::DuetReading>,
 }
 
 pub(crate) fn view() -> CloudAssistView {
     CloudAssistView {
         manus: crate::manus::view(),
         muse: crate::museusage::view(),
+        duet: crate::duetocr::view(),
     }
 }
 

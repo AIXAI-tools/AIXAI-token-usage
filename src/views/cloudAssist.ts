@@ -1,10 +1,11 @@
 // 雲端助理（子頁）：顯示 Manus（官方 API）、Muse（Chrome 本機記錄）與無法讀取數字的助理。
 import { invoke } from "@tauri-apps/api/core";
 import { $, closeBtn, dict, esc, formatRemaining, hhmm, mmdd, t, zhTW, type ViewName } from "../util";
+import { duetAutoHtml, duetNoneHtml, startDuetRead, type DuetReading } from "./cloudDuet";
 
 export type ManusAccount = { label: string; state: "ok" | "auth" | "failed"; total_credits: number | null; refresh_credits: number | null; max_refresh_credits: number | null; next_refresh: number | null; checked_at: number | null; active: boolean };
 export type MuseAccount = { label: string; plan: string | null; weekly_used_pct: number | null; weekly_reset: number | null; extra_left: number | null; checked_at: number; active: boolean };
-export type CloudAssistView = { manus: ManusAccount[]; muse: MuseAccount[] };
+export type CloudAssistView = { manus: ManusAccount[]; muse: MuseAccount[]; duet: DuetReading | null };
 export type CloudSettingsUi = { adding: boolean; saving: boolean; label: string; error: string | null };
 
 /** 這些網址要和 Rust 端 open_usage_page 的白名單一致（見 contracts/cloud-assist.md §5） */
@@ -169,10 +170,9 @@ function manusSection(accounts: ManusAccount[], now: number): string {
 }
 
 export function cloudAssistHtml(data: CloudAssistView, now: number): string {
-  const auto = museSection(data.muse, now) + manusSection(data.manus, now);
+  const auto = museSection(data.muse, now) + manusSection(data.manus, now) + duetAutoHtml(data.duet, now);
   const none =
-    `<div class="res-row"><span class="res-name"><b>${esc(t("cloud.duet_name"))}</b></span><span class="res-val muted">—</span></div>` +
-    `<div class="res-sub"><span>${esc(t("cloud.duet_desc"))}</span>${urlLink(CLOUD_URLS.duet, t("cloud.duet_link"))}</div>` +
+    duetNoneHtml(data.duet, now) +
     `<div class="res-row"><span class="res-name"><b>${esc(t("cloud.instinct_name"))}</b>${esc(t("cloud.instinct_beta"))}</span><span class="res-val muted">—</span></div>` +
     `<div class="res-sub"><span>${esc(t("cloud.instinct_desc"))}</span>${urlLink(CLOUD_URLS.instinct, t("cloud.instinct_link"))}</div>`;
   return `
@@ -225,7 +225,7 @@ export function cloudSettingsHtml(manus: ManusAccount[], ui: CloudSettingsUi): s
 }
 
 export async function fetchCloudAssistView(): Promise<CloudAssistView> {
-  return invoke<CloudAssistView>("cloud_assist_view").catch(() => ({ manus: [], muse: [] }));
+  return invoke<CloudAssistView>("cloud_assist_view").catch(() => ({ manus: [], muse: [], duet: null }));
 }
 
 export function bindCloudAssistEvents(actions: {
@@ -254,6 +254,7 @@ export function bindCloudAssistEvents(actions: {
       if (act === "toggle-muse") { museOpen = !museOpen; actions.render(); }
       else if (act === "toggle-manus") { manusOpen = !manusOpen; actions.render(); }
       else if (act === "open-settings") void actions.openSettings();
+      else if (act === "duet-read") void startDuetRead(actions.render, actions.refresh);
       return;
     }
     const a = el.closest<HTMLElement>("[data-cloud-url]");

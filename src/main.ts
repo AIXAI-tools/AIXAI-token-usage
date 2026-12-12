@@ -66,7 +66,7 @@ let colabView: ColabView | null = null;
 let flowCredits: FlowCredits | null = null;
 let gcUi: GCreditsUiState = { connecting: false, syncing: false, error: null };
 const caFixture = readCloudFixture();
-let cloudView: CloudAssistView = caFixture ? cloudFixtureData(caFixture, Math.floor(Date.now() / 1000)) : { manus: [], muse: [] };
+let cloudView: CloudAssistView = caFixture ? cloudFixtureData(caFixture, Math.floor(Date.now() / 1000)) : { manus: [], muse: [], duet: null };
 let cloudUi: CloudSettingsUi = { adding: false, saving: false, label: "", error: null };
 
 async function refreshCloud() {

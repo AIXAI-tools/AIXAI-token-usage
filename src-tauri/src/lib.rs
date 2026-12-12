@@ -21,6 +21,7 @@ mod manus;
 mod model;
 mod models;
 mod modelusage;
+mod duetocr;
 mod museusage;
 mod notify;
 mod plan_types;
@@ -93,6 +94,7 @@ pub fn run() {
             commands::colab_view,
             commands::flow_credits_view,
             commands::cloud_assist_view,
+            duetocr::duet_read,
             commands::manus_add,
             commands::manus_remove,
             updater::get_update_state,
