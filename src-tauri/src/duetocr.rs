@@ -1,15 +1,23 @@
 //! Claude Duet 額度：使用者按「看用量頁並讀取」後，擷取 Claude 用量頁視窗＋Windows 文字辨識（ADR-016）。
 //! 不讀 cookie、不碰登入 token；圖片只在 PowerShell 記憶體中，Rust 只收到文字行與位置。
 //! 讀到的數字存 `duet-usage.json`，雲端助理頁顯示。
+use crate::winocr::{self, OcrLine, OcrSpec};
+#[cfg(test)]
+use crate::winocr::SCRIPT;
 use chrono::{Datelike, Duration, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILE: &str = "duet-usage.json";
-const SCRIPT: &str = include_str!("duet_ocr.ps1");
 /// 按下後最多等多久（秒）：讓使用者有時間捲到 Duet 那一區
 const WAIT_SECS: u32 = 60;
+pub(crate) const SPEC: OcrSpec = OcrSpec {
+    titles: &["Claude"],
+    procs: winocr::BROWSERS_AND_CLAUDE,
+    match_groups: &[&["duet"]],
+    secs: WAIT_SECS,
+};
 static READING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -20,20 +28,6 @@ pub struct DuetReading {
     pub day_limit: Option<f64>,
     pub weekly_reset: Option<i64>,
     pub checked_at: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct OcrLine {
-    pub t: String,
-    pub y: i32,
-    #[serde(default)]
-    pub h: i32,
-}
-
-#[derive(Deserialize)]
-struct OcrOut {
-    #[serde(default)]
-    lines: Vec<OcrLine>,
 }
 
 fn norm(s: &str) -> String {
@@ -104,10 +98,18 @@ fn parse_reset(s: &str, checked_at: i64) -> Option<i64> {
 /// 依位置配對：Duet 標籤同列的金額＝每週；「24 小時上限」同列＝24 小時；Duet 標籤下方最近的「重設」＝每週重設
 pub(crate) fn parse(lines: &[OcrLine], checked_at: i64) -> Option<DuetReading> {
     let normed: Vec<(String, &OcrLine)> = lines.iter().map(|l| (norm(&l.t), l)).collect();
-    let label = normed.iter().find(|(n, _)| is_duet_label(n))?.1;
-    let day_label = normed.iter().find(|(n, l)| is_day_label(n) && l.y > label.y).map(|(_, l)| *l);
     let tol = |l: &OcrLine| (l.h.max(12) * 3) as i64;
     let pairs: Vec<(f64, f64, i32)> = lines.iter().filter_map(|l| amount_pair(&l.t).map(|(u, m)| (u, m, l.y))).collect();
+    // OCR 偶爾把「額度」讀錯（12-14 實測讀成「客頁度」）→ 認不到時，退而找「含 Duet 的短行＋旁邊就有金額」
+    let label = normed.iter().find(|(n, _)| is_duet_label(n)).map(|(_, l)| *l).or_else(|| {
+        normed
+            .iter()
+            .find(|(n, l)| {
+                n.chars().count() <= 24 && !n.contains('/') && n.to_lowercase().contains("duet") && pairs.iter().any(|p| ((p.2 - l.y) as i64).abs() <= tol(l))
+            })
+            .map(|(_, l)| *l)
+    })?;
+    let day_label = normed.iter().find(|(n, l)| is_day_label(n) && l.y > label.y).map(|(_, l)| *l);
     let nearest = |target: &OcrLine, skip: Option<i32>| {
         pairs
             .iter()
@@ -147,44 +149,14 @@ pub(crate) fn view() -> Option<DuetReading> {
     crate::config::local_dir().and_then(|d| read_from(&d))
 }
 
+#[cfg(test)]
 fn encoded_script() -> String {
-    use base64::Engine;
-    let script = SCRIPT.replace("__SECS__", &WAIT_SECS.to_string());
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    base64::engine::general_purpose::STANDARD.encode(utf16)
+    winocr::encoded_script(&SPEC)
 }
 
 /// 執行辨識腳本，讀到第一筆可解析的結果就停。錯誤碼：busy／no_ocr／spawn／not_found
 fn run() -> Result<DuetReading, String> {
-    use std::io::{BufRead, BufReader};
-    let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_script()])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn().map_err(|_| "spawn".to_string())?;
-    let mut result = Err("not_found".to_string());
-    if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if line.contains("\"no_ocr\"") {
-                result = Err("no_ocr".into());
-                break;
-            }
-            let Ok(o) = serde_json::from_str::<OcrOut>(&line) else { continue };
-            if let Some(r) = parse(&o.lines, chrono::Utc::now().timestamp()) {
-                result = Ok(r);
-                break;
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    winocr::run_ocr(&SPEC, parse)
 }
 
 /// 雲端助理頁「看用量頁並讀取」：前端先開用量頁，再呼叫這裡（最多約 60 秒）
@@ -239,6 +211,26 @@ mod tests {
         let reset = Local.timestamp_opt(r.weekly_reset.unwrap(), 0).unwrap();
         assert_eq!((reset.weekday(), reset.hour(), reset.minute()), (chrono::Weekday::Thu, 5, 0));
         assert!(r.weekly_reset.unwrap() > now && r.weekly_reset.unwrap() - now < 7 * 86400);
+    }
+
+    /// 12-14 實測：版面沒有 24 小時上限、OCR 把「額度」讀成「客頁度」，左側欄也有含 Claude 的字
+    #[test]
+    fn parses_misread_label_20261214() {
+        let now = Local.with_ymd_and_hms(2026, 12, 14, 0, 30, 0).unwrap().timestamp();
+        let lines = vec![
+            l("星 期 二 下 午 9 : 00 重 設", 694),
+            l("此 使 用 量 來 自 優 惠 額 度 , 因 此 不 計 入 您 的 5 小 時 或 每 週 上 限 。", 878),
+            l("Claude Duet 客 頁 度", 939),
+            l("已 使 用 US 8.59 / US 500", 956),
+            l("週 二 下 午 9 : 00 重 設", 976),
+            l("涵 蓋 大 部 分 Claude Duet 工 作 。 適 用 於 符 合 資 格 的 帳 戶 。 每 週 US 500 的 贈 送 額 度", 1029),
+            l("上 限 重 設", 1180),
+        ];
+        let r = parse(&lines, now).unwrap();
+        assert_eq!((r.weekly_used, r.weekly_limit), (8.59, 500.0));
+        assert_eq!((r.day_used, r.day_limit), (None, None));
+        let reset = Local.timestamp_opt(r.weekly_reset.unwrap(), 0).unwrap();
+        assert_eq!((reset.weekday(), reset.hour(), reset.minute()), (chrono::Weekday::Tue, 21, 0));
     }
 
     #[test]

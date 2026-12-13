@@ -2,14 +2,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, closeBtn, dict, esc, formatRemaining, hhmm, mmdd, t, zhTW, type ViewName } from "../util";
 import { duetAutoHtml, duetNoneHtml, startDuetRead, type DuetReading } from "./cloudDuet";
+import { geminiAutoHtml, geminiNoneHtml, startGeminiRead, type GeminiReading } from "./cloudGemini";
 
 export type ManusAccount = { label: string; state: "ok" | "auth" | "failed"; total_credits: number | null; refresh_credits: number | null; max_refresh_credits: number | null; next_refresh: number | null; checked_at: number | null; active: boolean };
 export type MuseAccount = { label: string; plan: string | null; weekly_used_pct: number | null; weekly_reset: number | null; extra_left: number | null; checked_at: number; active: boolean };
-export type CloudAssistView = { manus: ManusAccount[]; muse: MuseAccount[]; duet: DuetReading | null };
+export type CloudAssistView = { manus: ManusAccount[]; muse: MuseAccount[]; duet: DuetReading | null; gemini: GeminiReading | null };
 export type CloudSettingsUi = { adding: boolean; saving: boolean; label: string; error: string | null };
 
-/** 這些網址要和 Rust 端 open_usage_page 的白名單一致（見 contracts/cloud-assist.md §5） */
-export const CLOUD_URLS = { muse: "https://muse.ai", manus: "https://manus.im/app", manusKeys: "https://manus.im/app#settings/developers", duet: "https://claude.ai/new#settings/usage", instinct: "https://instinct.com" } as const;
+/** 這些網址要和 Rust 端 open_usage_page 的白名單一致（見 contracts/cloud-assist.md §5、§7） */
+export const CLOUD_URLS = { muse: "https://muse.ai", manus: "https://manus.im/app", manusKeys: "https://manus.im/app#settings/developers", duet: "https://claude.ai/new#settings/usage", gemini: "https://gemini.google.com/usage", chatgpt: "https://chatgpt.com", instinct: "https://instinct.com" } as const;
 
 const STALE_SEC = 7 * 86400;
 
@@ -170,9 +171,12 @@ function manusSection(accounts: ManusAccount[], now: number): string {
 }
 
 export function cloudAssistHtml(data: CloudAssistView, now: number): string {
-  const auto = museSection(data.muse, now) + manusSection(data.manus, now) + duetAutoHtml(data.duet, now);
+  const auto = museSection(data.muse, now) + manusSection(data.manus, now) + duetAutoHtml(data.duet, now) + geminiAutoHtml(data.gemini, now);
   const none =
     duetNoneHtml(data.duet, now) +
+    geminiNoneHtml(data.gemini, now) +
+    `<div class="res-row"><span class="res-name"><b>${esc(t("cloud.chatgpt_name"))}</b></span><span class="res-val muted">—</span></div>` +
+    `<div class="res-sub"><span>${esc(t("cloud.chatgpt_desc"))}</span>${urlLink(CLOUD_URLS.chatgpt, t("cloud.chatgpt_link"))}</div>` +
     `<div class="res-row"><span class="res-name"><b>${esc(t("cloud.instinct_name"))}</b>${esc(t("cloud.instinct_beta"))}</span><span class="res-val muted">—</span></div>` +
     `<div class="res-sub"><span>${esc(t("cloud.instinct_desc"))}</span>${urlLink(CLOUD_URLS.instinct, t("cloud.instinct_link"))}</div>`;
   return `
@@ -225,7 +229,7 @@ export function cloudSettingsHtml(manus: ManusAccount[], ui: CloudSettingsUi): s
 }
 
 export async function fetchCloudAssistView(): Promise<CloudAssistView> {
-  return invoke<CloudAssistView>("cloud_assist_view").catch(() => ({ manus: [], muse: [], duet: null }));
+  return invoke<CloudAssistView>("cloud_assist_view").catch(() => ({ manus: [], muse: [], duet: null, gemini: null }));
 }
 
 export function bindCloudAssistEvents(actions: {
@@ -255,6 +259,7 @@ export function bindCloudAssistEvents(actions: {
       else if (act === "toggle-manus") { manusOpen = !manusOpen; actions.render(); }
       else if (act === "open-settings") void actions.openSettings();
       else if (act === "duet-read") void startDuetRead(actions.render, actions.refresh);
+      else if (act === "gemini-read") void startGeminiRead(actions.render, actions.refresh);
       return;
     }
     const a = el.closest<HTMLElement>("[data-cloud-url]");

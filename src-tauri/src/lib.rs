@@ -22,6 +22,7 @@ mod model;
 mod models;
 mod modelusage;
 mod duetocr;
+mod geminiocr;
 mod museusage;
 mod notify;
 mod plan_types;
@@ -41,6 +42,7 @@ mod tray;
 mod update;
 mod updater;
 mod watch;
+mod winocr;
 
 use config::Config;
 use model::{now_epoch, Provider, Snapshot};
@@ -95,6 +97,7 @@ pub fn run() {
             commands::flow_credits_view,
             commands::cloud_assist_view,
             duetocr::duet_read,
+            geminiocr::gemini_read,
             commands::manus_add,
             commands::manus_remove,
             updater::get_update_state,
