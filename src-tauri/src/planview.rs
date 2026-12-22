@@ -491,7 +491,7 @@ pub(crate) fn build(inp: &Inputs) -> Built {
         let ordered_rows: Vec<&Row> = current.into_iter().chain(plan.order.iter().filter(|o| Some(o.id.as_str()) != current_id).filter_map(|o| by_id(&o.id))).collect();
         for r in ordered_rows {
             let mut mine_cards: Vec<Value> = Vec::new();
-            let mut cs: Vec<&ResetCredit> = r.credits.iter().filter(|c| c.expires_at.map_or(true, |e| e > inp.now)).collect();
+            let mut cs: Vec<&ResetCredit> = r.credits.iter().filter(|c| c.expires_at.is_none_or(|e| e > inp.now)).collect();
             cs.sort_by_key(|c| c.expires_at.unwrap_or(i64::MAX));
             for c in cs {
                 let (hint, _) = credit_hint(r, c, &plan, inp.now);
@@ -563,7 +563,7 @@ pub(crate) fn notices(rows: &[Row], plans: &[PlanOutput], paces: &HashMap<String
             continue;
         }
         let left = r.resets_at - now;
-        let credit = r.credits.iter().filter(|c| matches!(c.kind.as_str(), "full" | "weekly") && c.expires_at.map_or(true, |t| t > now)).min_by_key(|c| c.expires_at.unwrap_or(i64::MAX));
+        let credit = r.credits.iter().filter(|c| matches!(c.kind.as_str(), "full" | "weekly") && c.expires_at.is_none_or(|t| t > now)).min_by_key(|c| c.expires_at.unwrap_or(i64::MAX));
         let has_credit = credit.is_some();
         // 跟面板的「接著」同一規則：剩不到 5% 的跳過，沒別的才選
         let cands: Vec<&OrderItem> = plans.iter().find(|p| p.provider == r.provider).map(|p| p.order.iter().filter(|o| !o.exhausted && o.id != r.id).collect()).unwrap_or_default();

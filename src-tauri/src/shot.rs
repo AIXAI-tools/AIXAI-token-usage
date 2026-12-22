@@ -18,7 +18,7 @@ pub fn encode_png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 
 /// 畫面是否整張同一個顏色（擷取失敗的空白圖）
 pub fn is_blank(rgba: &[u8]) -> bool {
-    rgba.len() < 8 || rgba.chunks_exact(4).all(|p| p == &rgba[0..4])
+    rgba.len() < 8 || rgba.as_chunks::<4>().0.iter().all(|p| p == &rgba[0..4])
 }
 
 #[cfg(windows)]
@@ -96,7 +96,7 @@ pub fn capture_window_png(hwnd: isize) -> Option<Vec<u8>> {
                 let got = GetDIBits(mdc, bmp, 0, h as u32, buf.as_mut_ptr() as *mut c_void, &mut bi, 0);
                 if got > 0 {
                     // BGRA → RGBA，alpha 一律不透明
-                    for p in buf.chunks_exact_mut(4) {
+                    for p in buf.as_chunks_mut::<4>().0 {
                         p.swap(0, 2);
                         p[3] = 255;
                     }

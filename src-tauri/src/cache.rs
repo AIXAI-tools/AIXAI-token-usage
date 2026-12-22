@@ -64,6 +64,7 @@ pub fn offline_id(email: &str) -> String {
 /// 某個 Claude 帳號查詢成功後呼叫：`old` 是它查詢前的快取、`new_email` 是這次查到的 email。
 /// - email 與舊快取不同 → 舊快取存成離線帳號（同 email 只留最新一筆）
 /// - 查到的 email 等於某個離線帳號 → 移除該離線紀錄（換回來）
+///
 /// 回傳 offline 是否有變動。
 pub fn track_swap(offline: &mut Offline, old: Option<&CacheEntry>, new_email: &str) -> bool {
     let before = offline.len();

@@ -14,13 +14,16 @@ pub struct Weights {
     pub cache_write: f64,
 }
 
+// 價格來源：https://platform.claude.com/docs/en/about-claude/pricing（核對日期 2026-12-23；對應 Opus／Sonnet 5.5 與 5.6、Fable 5.2、Haiku 5.5）
 const WEIGHT_TABLE: [(&str, Weights); 5] = [
-    ("haiku", Weights { input: 1.0, output: 5.0, cache_read: 0.1, cache_write: 1.25 }),
-    ("sonnet", Weights { input: 3.0, output: 15.0, cache_read: 0.3, cache_write: 3.75 }),
-    ("opus", Weights { input: 5.0, output: 25.0, cache_read: 0.5, cache_write: 6.25 }),
-    ("fable", Weights { input: 10.0, output: 50.0, cache_read: 1.0, cache_write: 12.5 }),
+    ("haiku", Weights { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 }),
+    ("sonnet", Weights { input: 2.0, output: 10.0, cache_read: 0.1, cache_write: 2.5 }),
+    ("opus", Weights { input: 4.0, output: 20.0, cache_read: 0.2, cache_write: 5.0 }),
+    ("fable", Weights { input: 8.0, output: 40.0, cache_read: 0.2, cache_write: 10.0 }),
     ("other", Weights { input: 1.0, output: 5.0, cache_read: 0.1, cache_write: 1.25 }),
 ];
+const HAIKU_LONG_PROMPT_THRESHOLD: u64 = 100_000;
+const HAIKU_LONG_PROMPT_WEIGHTS: Weights = Weights { input: 0.5, output: 2.5, cache_read: 0.05, cache_write: 0.625 };
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +46,11 @@ pub fn weight(family: &str) -> Weights {
 }
 
 fn weighted(f: &str, input: u64, output: u64, cache_read: u64, cache_write: u64) -> f64 {
-    let w = weight(f);
+    let w = if f == "haiku" && input.saturating_add(cache_read).saturating_add(cache_write) > HAIKU_LONG_PROMPT_THRESHOLD {
+        HAIKU_LONG_PROMPT_WEIGHTS
+    } else {
+        weight(f)
+    };
     input as f64 * w.input + output as f64 * w.output + cache_read as f64 * w.cache_read + cache_write as f64 * w.cache_write
 }
 
@@ -226,5 +233,33 @@ mod tests {
         let rows = scan(&dir, 0);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows.iter().map(|(_, u)| u.output).sum::<u64>(), 22);
+    }
+
+    #[test]
+    fn family_5_6_models() {
+        assert_eq!(family("claude-opus-5-6"), "opus");
+        assert_eq!(family("claude-sonnet-5-6"), "sonnet");
+    }
+
+    #[test]
+    fn weighted_matches_current_pricing() {
+        let approx = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "got {a}, expected {b}");
+        approx(weighted("haiku", 1_000, 1_000, 1_000, 1_000), 735.0);
+        approx(weighted("sonnet", 1_000, 1_000, 1_000, 1_000), 14_600.0);
+        approx(weighted("opus", 1_000, 1_000, 1_000, 1_000), 29_200.0);
+        approx(weighted("fable", 1_000, 1_000, 1_000, 1_000), 58_200.0);
+    }
+
+    #[test]
+    fn haiku_long_prompt_boundaries() {
+        let approx = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "got {a}, expected {b}");
+        // 剛好 100,000 用一般價
+        approx(weighted("haiku", 100_000, 0, 0, 0), 10_000.0);
+        // 100,001 用長提示價
+        approx(weighted("haiku", 100_001, 0, 0, 0), 50_000.5);
+        // 超過的部分放在 cache_read 也要算進提示
+        approx(weighted("haiku", 100_000, 0, 1, 0), 50_000.05);
+        // output 很大但提示小的仍用一般價
+        approx(weighted("haiku", 1_000, 200_000, 0, 0), 100_100.0);
     }
 }

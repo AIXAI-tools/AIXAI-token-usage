@@ -32,3 +32,11 @@ jobs:
         run: |
           cargo install cargo-audit --locked
           cargo audit
+      # clippy 固定版本：stable 出新版會多新規則，不固定會突然擋住發版；要升版時改這裡＋本機一起修（2026-12-19）
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+      - name: cargo clippy
+        working-directory: src-tauri
+        run: cargo +1.99.1 clippy --all-targets -- -D warnings

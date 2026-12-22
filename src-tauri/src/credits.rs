@@ -46,7 +46,7 @@ pub fn remove(list: &mut Vec<ManualCredit>, id: &str) -> bool {
     old_len != list.len()
 }
 
-pub fn mark_used(list: &mut Vec<ManualCredit>, id: &str, account: &str, now: i64) -> bool {
+pub fn mark_used(list: &mut [ManualCredit], id: &str, account: &str, now: i64) -> bool {
     let account = account.trim().to_lowercase();
     if account.is_empty() {
         return false;
@@ -63,7 +63,7 @@ pub fn mark_used(list: &mut Vec<ManualCredit>, id: &str, account: &str, now: i64
 }
 
 /// 「我按了」按錯，取消
-pub fn unmark_used(list: &mut Vec<ManualCredit>, id: &str, account: &str) -> bool {
+pub fn unmark_used(list: &mut [ManualCredit], id: &str, account: &str) -> bool {
     let account = account.trim().to_lowercase();
     let Some(credit) = list.iter_mut().find(|c| c.id == id) else { return false };
     let before = credit.used_by.len();

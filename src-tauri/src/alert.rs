@@ -65,7 +65,7 @@ pub(crate) fn revalidate(cards: &mut Vec<Notice>, rows: &[Row], now: i64, zh: bo
             }
         } else if let Some(id) = c.key.strip_prefix("out:") {
             // 找不到這個帳號（例如換出去後還沒資料）就先留著，等你自己關
-            if rows.iter().find(|r| r.id == id).map_or(true, |r| r.weekly_left <= 0.0) {
+            if rows.iter().find(|r| r.id == id).is_none_or(|r| r.weekly_left <= 0.0) {
                 kept.push(c);
             }
         } else {

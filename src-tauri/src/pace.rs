@@ -28,7 +28,7 @@ pub fn rate(used: f64, refunded: f64, resets_at: i64, as_of: i64) -> Option<f64>
 /// 照每天 rate% 的速度從 now 用下去，帳號照「最快重置的先用」，重置就補回 100%。
 /// 回傳池子第一次全空的時間；撐到 until 都沒空就是 None。accs：（剩餘 %, 重置時間）
 pub fn run_out(accs: &[(f64, i64)], rate: f64, now: i64, until: i64) -> Option<i64> {
-    if !(rate > 0.0) || accs.is_empty() {
+    if rate.is_nan() || rate <= 0.0 || accs.is_empty() {
         return None;
     }
     let mut state: Vec<(f64, i64)> = accs.iter().map(|&(l, r)| (l.clamp(0.0, 100.0), r)).collect();
@@ -62,7 +62,7 @@ pub fn run_out(accs: &[(f64, i64)], rate: f64, now: i64, until: i64) -> Option<i
 
 /// 照每天 rate% 用到 until，沒額度可用的那部分加總（%）；規則同 run_out
 pub fn shortfall(accs: &[(f64, i64)], rate: f64, now: i64, until: i64) -> f64 {
-    if !(rate > 0.0) || accs.is_empty() {
+    if rate.is_nan() || rate <= 0.0 || accs.is_empty() {
         return 0.0;
     }
     let mut state: Vec<(f64, i64)> = accs.iter().map(|&(l, r)| (l.clamp(0.0, 100.0), r)).collect();

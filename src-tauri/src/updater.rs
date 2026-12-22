@@ -78,7 +78,7 @@ pub(crate) fn run_install(app: &AppHandle, rel: &update::Release) -> Result<(), 
     let dest = dir.join(&setup.name);
     let mut last = 255u8;
     let dl = update::download_to(&setup.url, &dest, setup.size, |done, total| {
-        let pct = if total > 0 { ((done * 100) / total).min(100) as u8 } else { 0 };
+        let pct = (done * 100).checked_div(total).map_or(0, |p| p.min(100) as u8);
         if pct != last {
             last = pct;
             set_install_stage(app, "download", pct);

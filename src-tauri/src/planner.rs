@@ -28,7 +28,7 @@ fn days(secs: i64) -> f64 {
 }
 
 fn schedulable(c: &ResetCredit, now: i64) -> bool {
-    matches!(c.kind.as_str(), "full" | "weekly") && c.expires_at.map_or(true, |t| t > now)
+    matches!(c.kind.as_str(), "full" | "weekly") && c.expires_at.is_none_or(|t| t > now)
 }
 
 fn overlaps(a: &WeekCell, b: &WeekCell) -> bool {
@@ -143,7 +143,7 @@ fn build_todos(input: &PlanInput, accs: &[Acc], order: &[OrderItem], target: f64
 
     // 1. 按券：照平均速度推算整池何時全用完；在那時按，真正多用到 ≥ 50%（或券留著也會過期）才建議（約定 11.1）
     let mut pressed: Vec<&str> = Vec::new();
-    let first_credit = |a: &Acc, after: i64| a.src.credits.iter().filter(|c| schedulable(c, now) && c.expires_at.map_or(true, |e| e > after)).min_by_key(|c| c.expires_at.unwrap_or(i64::MAX)).cloned();
+    let first_credit = |a: &Acc, after: i64| a.src.credits.iter().filter(|c| schedulable(c, now) && c.expires_at.is_none_or(|e| e > after)).min_by_key(|c| c.expires_at.unwrap_or(i64::MAX)).cloned();
     if let Some(rate) = input.pace.filter(|r| r.is_finite() && *r > 0.0) {
         let all: Vec<(f64, i64)> = accs.iter().map(|a| (a.left, a.resets_at)).collect();
         let until = accs.iter().map(|a| a.resets_at).max().unwrap_or(now);
@@ -211,7 +211,7 @@ fn build_todos(input: &PlanInput, accs: &[Acc], order: &[OrderItem], target: f64
     let mut model: Vec<(i64, &Acc, &ResetCredit)> = accs
         .iter()
         .flat_map(|a| a.src.credits.iter().map(move |c| (a, c)))
-        .filter(|(_, c)| c.kind == "model" && c.expires_at.map_or(true, |t| t - now > EXPIRING_SOON))
+        .filter(|(_, c)| c.kind == "model" && c.expires_at.is_none_or(|t| t - now > EXPIRING_SOON))
         .map(|(a, c)| (c.expires_at.unwrap_or(i64::MAX), a, c))
         .collect();
     model.sort_by_key(|x| x.0);
@@ -264,7 +264,7 @@ pub fn plan(input: &PlanInput) -> PlanOutput {
     let target_plain = required_rate(&cells, now, false);
     let order = order_of(&accs);
 
-    let feasible = input.max_daily.filter(|m| m.is_finite()).map_or(true, |m| target <= m.max(0.0));
+    let feasible = input.max_daily.filter(|m| m.is_finite()).is_none_or(|m| target <= m.max(0.0));
     let waste_estimate = input.avg_daily.filter(|a| a.is_finite() && *a >= 0.0).and_then(|avg| {
         let end = cells.iter().map(|c| c.end).max().unwrap_or(now);
         let total: f64 = cells.iter().map(|c| c.base + 100.0 * c.credit_ids.len() as f64).sum();

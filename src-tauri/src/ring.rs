@@ -40,11 +40,11 @@ pub fn draw(lefts: [Option<f64>; 3]) -> Vec<u8> {
                     hits += 1;
                 }
             }
-            if hits > 0 {
+            if let (Some(r), Some(g), Some(b)) = (r.checked_div(hits), g.checked_div(hits), b.checked_div(hits)) {
                 let i = ((py * SIZE + px) * 4) as usize;
-                buf[i] = (r / hits) as u8;
-                buf[i + 1] = (g / hits) as u8;
-                buf[i + 2] = (b / hits) as u8;
+                buf[i] = r as u8;
+                buf[i + 1] = g as u8;
+                buf[i + 2] = b as u8;
                 buf[i + 3] = (hits * 255 / (SS * SS)) as u8;
             }
         }
