@@ -163,7 +163,7 @@ pub(crate) fn offline_provider(e: &cache::OfflineEntry, hidden: &[String], now: 
     let mut p = Provider::placeholder("claude", "ok");
     p.visible = !hidden.contains(&id);
     p.key = format!("offline:{id}");
-    p.source = Some("offline".into());
+    p.source = Some(if e.from_tab { "tab" } else { "offline" }.into());
     p.as_of = Some(e.queried_at);
     p.account_masked = Some(mask_email(&e.email));
     p.windows = cache::hide_idle_extras(cache::apply_reset(&e.windows, now));
@@ -277,7 +277,7 @@ mod tests {
         status("a@example.invalid", 30.0);
         login("a@example.invalid");
         let mut cache = Cache::new();
-        let mut offline = vec![cache::OfflineEntry { email: "b@example.invalid".into(), queried_at: 100, windows: vec![UsageWindow::new(model::WindowLabel::from_minutes(10080, None), 75.0, Some(i64::MAX))] }];
+        let mut offline = vec![cache::OfflineEntry { email: "b@example.invalid".into(), queried_at: 100, windows: vec![UsageWindow::new(model::WindowLabel::from_minutes(10080, None), 75.0, Some(i64::MAX))], from_tab: false }];
         fetch_account_in(&app, &a, true, &mut cache, &mut offline, 1000);
         // /login 換成 b，還沒問任何一句
         login("b@example.invalid");
@@ -328,7 +328,7 @@ mod tests {
         let mut agy = Provider::placeholder("antigravity", "ok");
         agy.key = "antigravity:x".into();
         let w = |used: f64, reset: Option<i64>| UsageWindow::new(model::WindowLabel::from_minutes(300, None), used, reset);
-        let off = vec![cache::OfflineEntry { email: "aixa.test@gmail.com".into(), queried_at: 5, windows: vec![w(100.0, Some(10)), w(61.0, Some(i64::MAX))] }];
+        let off = vec![cache::OfflineEntry { email: "aixa.test@gmail.com".into(), queried_at: 5, windows: vec![w(100.0, Some(10)), w(61.0, Some(i64::MAX))], from_tab: false }];
         let out = with_offline(vec![codex, claude, agy], &off, &[], 100);
         let keys: Vec<&str> = out.iter().map(|p| p.key.as_str()).collect();
         assert_eq!(keys[..2], ["codex:default", "claude:default"]);

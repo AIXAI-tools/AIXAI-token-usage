@@ -42,6 +42,10 @@ pub(crate) fn do_refresh(app: &AppHandle) -> Snapshot {
     }
     cache::save(&state.cache_path, &cache);
     *state.cache.lock().unwrap() = cache;
+    // 換出去的帳號如果在別的分頁（獨立設定資料夾）使用中，改用那個分頁寫的數字
+    if let Some(dir) = state.config_path.parent() {
+        crate::tabstatus::merge(&mut offline, &dir.join("claude-status"), now);
+    }
     let offline_changed = offline != *state.offline.lock().unwrap();
     if offline_changed {
         cache::save_offline(&state.offline_path, &offline);

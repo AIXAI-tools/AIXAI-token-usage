@@ -21,7 +21,7 @@ export type Provider = {
   visible: boolean;
   removable: boolean;
   status: "ok" | "unavailable";
-  source?: "live" | "local_log" | "cache" | "offline" | "statusline" | null;
+  source?: "live" | "local_log" | "cache" | "offline" | "tab" | "statusline" | null;
   as_of?: number | null;
   reason?: Reason | null;
   account_masked?: string | null;

@@ -44,6 +44,23 @@ pub fn fetch(app_dir: &Path, account_id: &str, dir: &Path) -> ClaudeResult {
     from_status_file(app_dir, account_id, dir)
 }
 
+/// 狀態檔裡的 5 小時／每週窗口；重置時間已過的視為已重置
+pub(crate) fn status_windows(v: &Value, now: i64) -> Vec<UsageWindow> {
+    let mut windows = vec![];
+    for (key, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
+        let Some(w) = v.get(key) else { continue };
+        let Some(used) = w.get("used_percentage").and_then(Value::as_f64) else { continue };
+        let resets = w.get("resets_at").and_then(Value::as_i64);
+        let mut window = UsageWindow::new(WindowLabel::from_minutes(minutes, None), used, resets);
+        if resets.is_some_and(|r| r <= now) {
+            window.used_percent = 0.0;
+            window.reset_done = true;
+        }
+        windows.push(window);
+    }
+    windows
+}
+
 fn from_status_file(app_dir: &Path, account_id: &str, dir: &Path) -> ClaudeResult {
     let result = std::fs::read_to_string(statusline::status_path(app_dir, account_id));
     let value = match result {
@@ -69,18 +86,7 @@ fn from_status_file(app_dir: &Path, account_id: &str, dir: &Path) -> ClaudeResul
             }
             let email = file_email.or(current);
             let captured_at = v.get("captured_at").and_then(Value::as_i64);
-            let mut windows = vec![];
-            for (key, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
-                let Some(w) = v.get(key) else { continue };
-                let Some(used) = w.get("used_percentage").and_then(Value::as_f64) else { continue };
-                let resets = w.get("resets_at").and_then(Value::as_i64);
-                let mut window = UsageWindow::new(WindowLabel::from_minutes(minutes, None), used, resets);
-                if resets.is_some_and(|r| r <= now_epoch()) {
-                    window.used_percent = 0.0;
-                    window.reset_done = true;
-                }
-                windows.push(window);
-            }
+            let windows = status_windows(&v, now_epoch());
             let windows = if v.get("v").and_then(Value::as_i64) != Some(1) || captured_at.is_none() || windows.is_empty() {
                 Err(Reason::new("no_data"))
             } else { Ok(windows) };

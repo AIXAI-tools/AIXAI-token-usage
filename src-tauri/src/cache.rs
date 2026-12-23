@@ -34,6 +34,9 @@ pub struct OfflineEntry {
     pub email: String,
     pub queried_at: i64,
     pub windows: Vec<UsageWindow>,
+    /// 數字來自另一個 Claude Code 分頁（別的設定資料夾）寫的狀態檔，不是換出時留下的
+    #[serde(default)]
+    pub from_tab: bool,
 }
 
 pub type Offline = Vec<OfflineEntry>;
@@ -76,7 +79,7 @@ pub fn track_swap(offline: &mut Offline, old: Option<&CacheEntry>, new_email: &s
     if let Some(e) = old {
         if let Some(old_email) = e.email.as_deref().filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case(new_email)) {
             offline.retain(|o| !o.email.eq_ignore_ascii_case(old_email));
-            offline.push(OfflineEntry { email: old_email.to_string(), queried_at: e.queried_at, windows: e.windows.clone() });
+            offline.push(OfflineEntry { email: old_email.to_string(), queried_at: e.queried_at, windows: e.windows.clone(), from_tab: false });
             changed = true;
         }
     }

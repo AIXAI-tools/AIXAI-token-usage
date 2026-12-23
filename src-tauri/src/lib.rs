@@ -37,6 +37,7 @@ mod shot;
 mod snapshot;
 mod state;
 mod statusline;
+mod tabstatus;
 mod terminal;
 mod tray;
 mod update;

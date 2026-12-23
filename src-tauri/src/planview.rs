@@ -477,7 +477,7 @@ pub(crate) fn build(inp: &Inputs) -> Built {
                 }
             }
             let has_detail = provider != "antigravity";
-            let note_key = if r.offline { "swapped_out" } else { r.source.as_str() };
+            let note_key = if r.offline && r.source != "tab" { "swapped_out" } else { r.source.as_str() };
             view_rows.push(json!({
                 "provider": provider, "group": r.group, "account_id": r.id, "label": r.label, "state": state,
                 "five_left": r.five_left.map(f64::round), "five_resets_at": r.five_resets_at, "weekly_left": r.weekly_left.round(), "weekly_resets_at": r.resets_at,
@@ -1306,8 +1306,9 @@ mod tests {
         let dir = PathBuf::from(std::env::var("APPDATA").unwrap()).join("tools.aixai.token-usage");
         let cfg = crate::config::Config::load(&dir.join("config.json"));
         let cache = cache::load(&dir.join("cache.json"));
-        let offline = cache::load_offline(&dir.join("offline.json"));
+        let mut offline = cache::load_offline(&dir.join("offline.json"));
         let now = now_epoch();
+        crate::tabstatus::merge(&mut offline, &dir.join("claude-status"), now);
         let providers: Vec<Provider> = cfg.accounts.iter().map(|a| snapshot::from_cache(a, a.extra, &cache, None, now)).collect();
         let mut providers = snapshot::with_offline(providers, &offline, &cfg.offline_hidden, now);
         for p in providers.iter_mut().filter(|p| !p.offline) {

@@ -34,6 +34,8 @@
   "plan.week_n": "Week {n}",
   "plan.left": "{value}% left",
   "plan.credit": "+ credit",
+  "detail.tab": "In use in another tab",
+  "detail.tab_at": "usage as of {date}",
   "detail.pace": "At your current pace",
   "detail.early": "used up {when}, {time} before reset",
   "detail.leftover": "{value}% left at reset",

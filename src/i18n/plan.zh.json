@@ -34,6 +34,8 @@
   "plan.week_n": "第 {n} 週",
   "plan.left": "剩 {value}%",
   "plan.credit": "＋券",
+  "detail.tab": "另一個分頁使用中",
+  "detail.tab_at": "{date} 的用量",
   "detail.pace": "照現在速度",
   "detail.early": "{when} 用完，比重置早 {time}",
   "detail.leftover": "重置時還會剩 {value}%",

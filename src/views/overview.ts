@@ -150,7 +150,8 @@ function creditLine(c: DetailCredit): string {
 function details(row: PlanView["rows"][number]): string {
   if (!row.detail) return "";
   const d = row.detail;
-  return `<div class="plan-detail"><div><span>${msg("detail.pace")}</span><span>${esc(outlookText(d.outlook))}</span></div>${d.credits.map(creditLine).join("")}</div>`;
+  const tab = d.note_key === "tab" ? `<div><span>${msg("detail.tab")}</span><span>${esc(msg("detail.tab_at", { date: shortDate(d.as_of) }))}</span></div>` : "";
+  return `<div class="plan-detail">${tab}<div><span>${msg("detail.pace")}</span><span>${esc(outlookText(d.outlook))}</span></div>${d.credits.map(creditLine).join("")}</div>`;
 }
 
 /** 剛重置不到 12 小時：寫出何時才估得出來 */
