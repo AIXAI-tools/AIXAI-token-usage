@@ -94,7 +94,8 @@ fn account_file(dir: &Path, env: &Env) -> PathBuf {
     }
 }
 
-/// 目前登入的 email，和檔案的（大小-修改時間）。檔案約 0.4 MB，跟上次寫狀態檔時一樣就沿用、不重讀
+/// 目前登入的 email，和檔案的（大小-修改時間）。檔案約 0.4 MB，跟上次寫狀態檔時一樣就沿用、不重讀。
+/// 上次讀的時候檔案才剛寫好就不沿用：同一瞬間再寫一次、email 又一樣長時，大小與修改時間都看不出差別
 fn email(file: &Path, last: &Value) -> (Option<String>, Option<String>) {
     #[derive(Deserialize)]
     struct Account {
@@ -106,15 +107,18 @@ fn email(file: &Path, last: &Value) -> (Option<String>, Option<String>) {
         #[serde(rename = "oauthAccount")]
         account: Option<Account>,
     }
-    let src = fs::metadata(file).ok().and_then(|m| {
+    const SETTLED: i64 = 2;
+    let stamp = fs::metadata(file).ok().and_then(|m| {
         let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(format!("{}-{}", m.len(), t.as_nanos()))
+        Some((format!("{}-{}", m.len(), t.as_nanos()), t.as_secs() as i64))
     });
-    if let (Some(s), Some(e)) = (&src, last["email"].as_str()) {
-        if last["src"] == s.as_str() {
-            return (Some(e.to_string()), src);
+    if let (Some((s, modified)), Some(e)) = (&stamp, last["email"].as_str()) {
+        let settled = last["captured_at"].as_i64().is_some_and(|read_at| read_at >= modified + SETTLED);
+        if settled && last["src"] == s.as_str() {
+            return (Some(e.to_string()), Some(s.clone()));
         }
     }
+    let src = stamp.map(|(s, _)| s);
     let config: Option<Config> = fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok());
     (config.and_then(|c| c.account).and_then(|a| a.email), src)
 }

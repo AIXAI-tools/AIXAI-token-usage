@@ -444,22 +444,31 @@ mod tests {
         let (app, dir) = fixture();
         fs::create_dir_all(&dir).unwrap();
         let account = dir.join(".claude.json");
-        let run = || {
-            let env = crate::statusline_cli::Env { home: None, columns: 0, now: 100 };
+        let run_at = |now: i64| {
+            let env = crate::statusline_cli::Env { home: None, columns: 0, now };
             crate::statusline_cli::run(&app, "abc", &dir, br#"{"rate_limits":{"five_hour":{"used_percentage":1}}}"#, &env, &mut Vec::new());
             read_json(&app.join("claude-status/abc.json")).unwrap()["email"].clone()
         };
-        assert_eq!(run(), Value::Null);
-        let login = |m: &str| fs::write(&account, json!({"oauthAccount":{"emailAddress":m}}).to_string()).unwrap();
+        let t = 1_798_000_000;
+        assert_eq!(run_at(t), Value::Null);
+        // 每次都寫成同一個修改時間、email 也一樣長：大小與修改時間看不出差別
+        let login = |m: &str| {
+            fs::write(&account, json!({"oauthAccount":{"emailAddress":m}}).to_string()).unwrap();
+            let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(t as u64);
+            fs::OpenOptions::new().write(true).open(&account).unwrap().set_modified(modified).unwrap();
+        };
         login("a@example.invalid");
-        assert_eq!(run(), "a@example.invalid");
-        // 內容一樣長、修改時間也相同 → 證明是沿用上次的，沒有重讀
-        let modified = fs::metadata(&account).unwrap().modified().unwrap();
+        assert_eq!(run_at(t), "a@example.invalid");
+        // 上次讀的時候檔案才剛寫好 → 不能信，要重讀
         login("b@example.invalid");
-        fs::OpenOptions::new().write(true).open(&account).unwrap().set_modified(modified).unwrap();
-        assert_eq!(run(), "a@example.invalid");
-        login("cc@example.invalid");
-        assert_eq!(run(), "cc@example.invalid");
+        assert_eq!(run_at(t + 1), "b@example.invalid");
+        login("c@example.invalid");
+        assert_eq!(run_at(t + 60), "c@example.invalid");
+        // 上次讀的時候檔案已經放了一陣子 → 沿用，沒有重讀
+        login("d@example.invalid");
+        assert_eq!(run_at(t + 61), "c@example.invalid");
+        login("ee@example.invalid");
+        assert_eq!(run_at(t + 62), "ee@example.invalid");
     }
 
     #[cfg(windows)]
