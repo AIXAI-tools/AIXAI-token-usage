@@ -1,4 +1,5 @@
-// Claude 額度：先跑官方 `claude -p "/usage"`（claude_cli.rs，每次更新都讀、0 token）；失敗才讀本機狀態列檔案。
+// Claude 額度：先問官方 CLI（claude_cli.rs，0 token）；失敗才讀本機狀態列檔案。
+use crate::claude_cli::Usage;
 use crate::config::home_dir;
 use crate::model::{now_epoch, Reason, UsageWindow, WindowLabel};
 use crate::statusline;
@@ -9,8 +10,10 @@ pub struct ClaudeResult {
     pub email: Option<String>,
     pub captured_at: Option<i64>,
     pub windows: Result<Vec<UsageWindow>, Reason>,
-    /// true＝這次由 `/usage` 即時讀到；false＝狀態列檔案
+    /// true＝這次由官方 CLI 即時讀到；false＝狀態列檔案
     pub live: bool,
+    /// 見 `Usage::scoped_known`；狀態列檔案沒有單一模型額度，一律 false
+    pub scoped_known: bool,
 }
 
 pub fn default_dir() -> Option<PathBuf> {
@@ -34,12 +37,29 @@ pub fn fetch(app_dir: &Path, account_id: &str, dir: &Path) -> ClaudeResult {
     let now = now_epoch();
     // 預設資料夾不設 CLAUDE_CONFIG_DIR；額外帳號資料夾才指定
     let config_dir = (default_dir().as_deref() != Some(dir) && !dir.as_os_str().is_empty()).then_some(dir);
-    match crate::claude_cli::fetch(config_dir, now) {
-        Ok(windows) => return ClaudeResult { email: read_email(dir), captured_at: Some(now), windows: Ok(windows), live: true },
-        Err(e) if !matches!(e.key.as_str(), "offline" | "claude_cli_not_found") => {
-            crate::applog::log(&format!("claude /usage failed ({}); fall back to status line", e.key));
+    fetch_with(app_dir, account_id, dir, now, || crate::claude_cli::fetch(config_dir, now))
+}
+
+fn fetch_with(app_dir: &Path, account_id: &str, dir: &Path, now: i64, mut query: impl FnMut() -> Result<Usage, Reason>) -> ClaudeResult {
+    // 查詢途中剛好 /login 換帳號 → 不知道數字是誰的，作廢重查一次
+    for _ in 0..2 {
+        let before = read_email(dir);
+        match query() {
+            Ok(u) => {
+                let email = read_email(dir);
+                if matches!((&before, &email), (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b)) {
+                    crate::applog::log("claude account changed during query; discard result");
+                    continue;
+                }
+                return ClaudeResult { email, captured_at: Some(now), windows: Ok(u.windows), live: true, scoped_known: u.scoped_known };
+            }
+            Err(e) => {
+                if !matches!(e.key.as_str(), "offline" | "claude_cli_not_found") {
+                    crate::applog::log(&format!("claude usage query failed ({}); fall back to status line", e.key));
+                }
+                break;
+            }
         }
-        Err(_) => {}
     }
     from_status_file(app_dir, account_id, dir)
 }
@@ -81,7 +101,7 @@ fn from_status_file(app_dir: &Path, account_id: &str, dir: &Path) -> ClaudeResul
             // /login 換了帳號、還沒在 Claude Code 回應過：狀態檔是上一個帳號的，不能算在新帳號頭上
             if let (Some(f), Some(c)) = (&file_email, &current) {
                 if !f.eq_ignore_ascii_case(c) {
-                    return ClaudeResult { email: current, captured_at: None, windows: Err(Reason::new("claude_statusline_switched")), live: false };
+                    return ClaudeResult { email: current, captured_at: None, windows: Err(Reason::new("claude_statusline_switched")), live: false, scoped_known: false };
                 }
             }
             let email = file_email.or(current);
@@ -90,9 +110,9 @@ fn from_status_file(app_dir: &Path, account_id: &str, dir: &Path) -> ClaudeResul
             let windows = if v.get("v").and_then(Value::as_i64) != Some(1) || captured_at.is_none() || windows.is_empty() {
                 Err(Reason::new("no_data"))
             } else { Ok(windows) };
-            ClaudeResult { email, captured_at, windows, live: false }
+            ClaudeResult { email, captured_at, windows, live: false, scoped_known: false }
         }
-        Err(reason) => ClaudeResult { email: read_email(dir), captured_at: None, windows: Err(reason), live: false },
+        Err(reason) => ClaudeResult { email: read_email(dir), captured_at: None, windows: Err(reason), live: false, scoped_known: false },
     }
 }
 
@@ -135,6 +155,42 @@ mod tests {
         let r = fetch(&app, "claude:test", &dir);
         assert_eq!(r.windows.unwrap().len(), 1);
         assert_eq!(r.email.as_deref(), Some("fallback@example.invalid"));
+    }
+
+    #[test]
+    fn account_change_during_query_discards_result() {
+        let root = std::env::temp_dir().join(format!("aitoken-claude-swap-{}-{}", std::process::id(), now_epoch()));
+        let (app, dir) = (root.join("app"), root.join("claude"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let login = |m: &str| std::fs::write(dir.join(".claude.json"), json!({"oauthAccount":{"emailAddress":m}}).to_string()).unwrap();
+        let usage = |used: f64| Ok(Usage { windows: vec![UsageWindow::new(WindowLabel::from_minutes(10080, None), used, None)], scoped_known: true });
+        // 第一次查到一半換帳號 → 丟掉重查，第二次的才算
+        login("a@example.invalid");
+        let mut n = 0;
+        let r = fetch_with(&app, "claude:test", &dir, 100, || {
+            n += 1;
+            if n == 1 {
+                login("b@example.invalid");
+                usage(69.0)
+            } else {
+                usage(37.0)
+            }
+        });
+        assert_eq!((n, r.email.as_deref(), r.windows.unwrap()[0].used_percent), (2, Some("b@example.invalid"), 37.0));
+        // 只有大小寫不同不算換
+        let r = fetch_with(&app, "claude:test", &dir, 100, || {
+            login("B@Example.invalid");
+            usage(38.0)
+        });
+        assert!(r.live && r.scoped_known && r.windows.unwrap()[0].used_percent == 38.0);
+        // 每次都在換 → 不用任何一次的結果
+        let mut n = 0;
+        let r = fetch_with(&app, "claude:test", &dir, 100, || {
+            n += 1;
+            login(&format!("c{n}@example.invalid"));
+            usage(1.0)
+        });
+        assert!(n == 2 && !r.live && r.windows.is_err());
     }
 
     #[test]

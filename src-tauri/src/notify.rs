@@ -42,8 +42,10 @@ impl Tracker {
             );
             let left = (100.0 - w.used_percent).clamp(0.0, 100.0);
             let st = self.states.entry(id).or_insert(WinState { low_notified: false, resets_at: None, used: w.used_percent });
-            // 上次記下的重置時間已過 → 這個窗口重置過了
-            if st.resets_at.is_some_and(|r| r <= now) {
+            // 上次記下的重置時間已過，而且真的換了窗口 → 重置過了。
+            // 剛過重置時間的一兩分鐘，官方可能還回舊數字；那時就當成重置，會先誤報「已重置」、再報一次「快用完」
+            let renewed = |old: i64| w.reset_done || w.resets_at.is_none_or(|r| !crate::merge::same_reset(r, old));
+            if st.resets_at.is_some_and(|r| r <= now && renewed(r)) {
                 st.low_notified = false;
                 if on_reset && st.used >= RESET_MIN_USED {
                     out.push(Notice { kind: NoticeKind::Reset, label: w.label.clone(), group: w.group.clone() });
@@ -136,6 +138,17 @@ mod tests {
         let n = t.evaluate("a", &[win(95.0, Some(20000))], 10, true, 3000);
         assert_eq!(n.len(), 1);
         assert!(matches!(n[0].kind, NoticeKind::Low { .. }));
+    }
+
+    #[test]
+    fn old_numbers_right_after_reset_time_do_not_notify_twice() {
+        let mut t = Tracker::default();
+        assert_eq!(t.evaluate("a", &[win(95.0, Some(2000))], 10, true, 1000).len(), 1);
+        // 重置時間剛過，官方還回舊窗口的數字（秒數略有不同）
+        assert!(t.evaluate("a", &[win(95.0, Some(2001))], 10, true, 2030).is_empty());
+        let n = t.evaluate("a", &[win(1.0, Some(20000))], 10, true, 2330);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].kind, NoticeKind::Reset);
     }
 
     #[test]

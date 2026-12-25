@@ -3,7 +3,7 @@ use crate::cache::{self, Cache, CacheEntry, Offline};
 use crate::config::AccountCfg;
 use crate::model::{mask_email, now_epoch, Provider, Reason, UsageWindow};
 use crate::state::AppState;
-use crate::{antigravity, applog, claude, codex};
+use crate::{antigravity, applog, claude, codex, merge};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
@@ -14,6 +14,8 @@ pub(crate) struct Fetched {
     email: Option<String>,
     as_of: Option<i64>,
     outcome: Result<(Vec<UsageWindow>, &'static str), Reason>,
+    /// 官方這次沒給單一模型清單：沿用上次的單一模型窗口
+    keep_scoped: bool,
 }
 
 pub(crate) fn base_provider(a: &AccountCfg, removable: bool) -> Provider {
@@ -66,22 +68,57 @@ fn fetch_platform_in(app_dir: &Path, a: &AccountCfg) -> Fetched {
             let email = p.account_full.clone();
             if p.status == "ok" {
                 let src = if p.source.as_deref() == Some("local_log") { "local_log" } else { "live" };
-                Fetched { email, as_of: None, outcome: Ok((p.windows, src)) }
+                Fetched { email, as_of: None, outcome: Ok((p.windows, src)), keep_scoped: false }
             } else {
-                Fetched { email, as_of: None, outcome: Err(p.reason.unwrap_or_else(|| Reason::new("no_data"))) }
+                Fetched { email, as_of: None, outcome: Err(p.reason.unwrap_or_else(|| Reason::new("no_data"))), keep_scoped: false }
             }
         }
         "claude" => {
             let dir = cfg_dir(a).unwrap_or_default();
             let r = claude::fetch(app_dir, &a.id, &dir);
             let src = if r.live { "live" } else { "statusline" };
-            Fetched { email: r.email, as_of: r.captured_at, outcome: r.windows.map(|w| (w, src)) }
+            Fetched { email: r.email, as_of: r.captured_at, outcome: r.windows.map(|w| (w, src)), keep_scoped: r.live && !r.scoped_known }
         }
         _ => {
             let r = antigravity::fetch();
-            Fetched { email: r.email, as_of: None, outcome: r.windows.map(|w| (w, "live")) }
+            Fetched { email: r.email, as_of: None, outcome: r.windows.map(|w| (w, "live")), keep_scoped: false }
         }
     }
+}
+
+/// 查到的數字先和這個帳號已知的比對（規則見 merge.rs）：間接來源不合理就不收，當成這次沒查到
+fn vet(a: &AccountCfg, mut f: Fetched, cache: &Cache, offline: &Offline, now: i64) -> Fetched {
+    let Ok((windows, source)) = &mut f.outcome else { return f };
+    let email = f.email.as_deref();
+    let is_me = |x: Option<&str>| !matches!((x, email), (Some(x), Some(e)) if !x.eq_ignore_ascii_case(e));
+    let cached = cache.get(&a.id);
+    let mine = cached.filter(|c| is_me(c.email.as_deref()));
+    let away = offline.iter().find(|o| email.is_some_and(|e| o.email.eq_ignore_ascii_case(e)));
+    let known = mine
+        .map(|c| merge::Known { windows: &c.windows, at: c.queried_at })
+        .or_else(|| away.filter(|_| a.provider == "claude").map(|o| merge::Known { windows: &o.windows, at: o.queried_at }));
+    if *source == "live" {
+        if let Some(k) = known {
+            merge::steady(k.windows, windows, f.keep_scoped, now);
+        }
+        return f;
+    }
+    let others: Vec<i64> = offline
+        .iter()
+        .filter(|o| !email.is_some_and(|e| o.email.eq_ignore_ascii_case(e)))
+        .map(|o| &o.windows)
+        .chain(cached.filter(|_| mine.is_none()).map(|c| &c.windows))
+        .filter_map(|w| merge::week_reset(w))
+        .collect();
+    match merge::indirect(&a.provider, known, &others, windows, now) {
+        Ok(w) => *windows = w,
+        Err(why) => {
+            applog::log(&format!("ignore {} {source} numbers: {why}", a.provider));
+            let switched = a.provider == "claude" && cached.is_some() && mine.is_none();
+            f.outcome = Err(Reason::new(if switched { "claude_statusline_switched" } else { "no_data" }));
+        }
+    }
+    f
 }
 
 /// 查詢一個帳號；成功且為即時資料時更新快取；失敗時退回快取
@@ -93,7 +130,7 @@ pub(crate) fn fetch_account(a: &AccountCfg, removable: bool, cache: &mut Cache, 
 }
 
 fn fetch_account_in(app_dir: &Path, a: &AccountCfg, removable: bool, cache: &mut Cache, offline: &mut Offline, now: i64) -> Provider {
-    let f = fetch_platform_in(app_dir, a);
+    let f = vet(a, fetch_platform_in(app_dir, a), cache, offline, now);
     match f.outcome {
         Ok((windows, source)) => {
             let mut p = base_provider(a, removable);
@@ -216,6 +253,11 @@ mod tests {
     use super::*;
     use crate::model;
 
+    /// 每個帳號的每週重置時間不同，和真實情況一樣
+    fn week_of(email: &str) -> i64 {
+        2_000_000_000 + email.bytes().next().map_or(0, i64::from) * 7200
+    }
+
     #[test]
     fn statusline_caches_capture_time_and_tracks_login_swap() {
         let root = std::env::temp_dir().join(format!("aitoken-snapshot-{}-{}", std::process::id(), now_epoch()));
@@ -227,8 +269,8 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let write = |email: &str, at: i64| std::fs::write(&path, serde_json::json!({
             "v":1,"captured_at":at,"email":email,
-            "five_hour":{"used_percentage":46,"resets_at":i64::MAX},
-            "seven_day":{"used_percentage":20,"resets_at":i64::MAX}
+            "five_hour":{"used_percentage":46,"resets_at":2_000_000_000},
+            "seven_day":{"used_percentage":20,"resets_at":week_of(email)}
         }).to_string()).unwrap();
         let mut cache = Cache::new();
         let mut offline = Offline::new();
@@ -270,14 +312,14 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let status = |email: &str, used: f64| std::fs::write(&path, serde_json::json!({
             "v":1,"captured_at":500,"email":email,
-            "five_hour":{"used_percentage":used,"resets_at":i64::MAX},"seven_day":{"used_percentage":used,"resets_at":i64::MAX}
+            "five_hour":{"used_percentage":used,"resets_at":2_000_000_000},"seven_day":{"used_percentage":used,"resets_at":week_of(email)}
         }).to_string()).unwrap();
         let login = |email: &str| std::fs::write(dir.join(".claude.json"), serde_json::json!({"oauthAccount":{"emailAddress":email}}).to_string()).unwrap();
         // 目前是 a 帳號在用；b 帳號之前換出去，留有離線數字
         status("a@example.invalid", 30.0);
         login("a@example.invalid");
         let mut cache = Cache::new();
-        let mut offline = vec![cache::OfflineEntry { email: "b@example.invalid".into(), queried_at: 100, windows: vec![UsageWindow::new(model::WindowLabel::from_minutes(10080, None), 75.0, Some(i64::MAX))], from_tab: false }];
+        let mut offline = vec![cache::OfflineEntry { email: "b@example.invalid".into(), queried_at: 100, windows: vec![UsageWindow::new(model::WindowLabel::from_minutes(10080, None), 75.0, Some(week_of("b@example.invalid")))], from_tab: false }];
         fetch_account_in(&app, &a, true, &mut cache, &mut offline, 1000);
         // /login 換成 b，還沒問任何一句
         login("b@example.invalid");
@@ -291,11 +333,21 @@ mod tests {
             assert_eq!(offline[0].email, "a@example.invalid");
             assert_eq!(offline[0].windows[0].used_percent, 30.0);
         }
-        // b 在 Claude Code 回應一次 → 狀態檔換成 b
+        // 狀態檔寫 b 的名字、數字卻還是 a 的（換帳號後舊對話串重畫）→ 不收，b 維持自己的 75%
+        std::fs::write(&path, serde_json::json!({
+            "v":1,"captured_at":600,"email":"b@example.invalid",
+            "five_hour":{"used_percentage":31,"resets_at":2_000_000_000},"seven_day":{"used_percentage":31,"resets_at":week_of("a@example.invalid")}
+        }).to_string()).unwrap();
+        let p = fetch_account_in(&app, &a, true, &mut cache, &mut offline, 2500);
+        assert_eq!((p.source.as_deref(), p.windows[0].used_percent), (Some("cache"), 75.0));
+        // b 在 Claude Code 回應一次 → 狀態檔換成 b；同一週只會往上，不會變小
         status("b@example.invalid", 10.0);
+        let p = fetch_account_in(&app, &a, true, &mut cache, &mut offline, 2800);
+        assert_eq!((p.source.as_deref(), p.windows[0].used_percent), (Some("cache"), 75.0));
+        status("b@example.invalid", 80.0);
         let p = fetch_account_in(&app, &a, true, &mut cache, &mut offline, 3000);
         assert_eq!(p.source.as_deref(), Some("statusline"));
-        assert_eq!(p.windows[0].used_percent, 10.0);
+        assert_eq!(p.windows[0].used_percent, 80.0);
         assert_eq!(offline.len(), 1);
     }
 

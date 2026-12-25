@@ -4,7 +4,7 @@ use crate::model::{now_epoch, Provider, UsageWindow};
 use crate::plan_types::*;
 use crate::state::{zh_of, AppState};
 use crate::tray::PANEL;
-use crate::{applog, cache, credits, history, modelusage, pace, planner, snapshot};
+use crate::{applog, cache, credits, history, ledger, modelusage, modelusage_cache, pace, planner, snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +18,6 @@ const WEEK: i64 = 7 * DAY;
 const CLAUDE_USAGE_URL: &str = "https://claude.ai/settings/usage";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/codex/settings/usage";
 const LAST_VIEW_VERSION: i64 = 1;
-const MODEL_SCAN_EVERY: i64 = 30 * 60;
 const POOLS: [&str; 3] = ["claude", "codex", "antigravity"];
 
 /// plan.json：額度規劃設定（獨立一檔，不動 config.json）。
@@ -44,8 +43,6 @@ impl Default for PlanCfg {
 struct Shared {
     view: Option<Value>,
     notified: HashSet<String>,
-    model_rows: Vec<(i64, ModelUsage)>,
-    model_scanned_at: i64,
 }
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
@@ -687,27 +684,13 @@ fn claude_project_dirs(app: &AppHandle) -> Vec<PathBuf> {
     let cfg = app.state::<AppState>().config.lock().unwrap().clone();
     let mut dirs: Vec<PathBuf> = cfg.accounts.iter().filter(|a| a.provider == "claude").filter_map(snapshot::cfg_dir).map(|d| d.join("projects")).collect();
     dirs.sort();
-    dirs.dedup();
-    dirs
+    modelusage_cache::unique_dirs(dirs)
 }
 
-fn model_shares(app: &AppHandle, cfg: &PlanCfg, rows: &[Row], hist: &[Sample], now: i64) -> HashMap<String, Vec<ModelShare>> {
-    if !cfg.model_usage || !rows.iter().any(|r| r.provider == "claude") {
-        return HashMap::new();
-    }
-    let stale = with_shared(|s| now - s.model_scanned_at >= MODEL_SCAN_EVERY);
-    if stale {
-        let since = now - 8 * DAY;
-        let scanned: Vec<(i64, ModelUsage)> = claude_project_dirs(app).iter().flat_map(|d| modelusage::scan(d, since)).collect();
-        applog::log(&format!("model usage scan rows={}", scanned.len()));
-        with_shared(|s| {
-            s.model_rows = scanned;
-            s.model_scanned_at = now;
-        });
-    }
+fn model_shares(rows: &[Row], hist: &[Sample]) -> HashMap<String, Vec<ModelShare>> {
     let since_of = |account: &str| rows.iter().find(|r| r.id == account).map_or(i64::MAX, |r| r.resets_at - WEEK);
     let account_at = |t: i64| history::account_at(hist, "claude", t);
-    let grouped = with_shared(|s| modelusage::by_account(&s.model_rows, &account_at, &since_of));
+    let grouped = modelusage_cache::with_rows(|m| modelusage::by_account(m, &account_at, &since_of));
     grouped
         .into_iter()
         .filter_map(|(account, usages)| {
@@ -728,28 +711,24 @@ pub(crate) fn on_refresh(app: &AppHandle, providers: &[Provider]) {
     if credits::prune_expired(&mut manual, now) > 0 {
         let _ = credits::save(&dir.join("reset-credits.json"), &manual);
     }
-    let hist_path = dir.join("history.json");
-    let mut hist = history::load(&hist_path);
     let empty = HashMap::new();
     let current = rows(&Inputs { providers, emails: &emails, codex_credits: &codex_credits, manual: &manual, history: &[], shares: &empty, now, tz_offset: cfg.tz_offset });
-    let before = hist.len();
     let fresh = samples(&current, now);
     // 用券偵測：每週用量在重置時間前大降。記下前後的重置時間，用來確認用券後重置日期會不會變
-    for cur in &fresh {
-        if let Some(prev) = hist.iter().filter(|s| s.account == cur.account).max_by_key(|s| s.t) {
-            if history::looks_like_credit_use(prev, cur) {
-                applog::log(&format!(
-                    "credit use detected provider={} used {:.0}->{:.0} resets_at {:?}->{:?}",
-                    cur.provider, prev.weekly_used, cur.weekly_used, prev.weekly_resets_at, cur.weekly_resets_at
-                ));
+    let hist = ledger::record(&dir.join("history.json"), &fresh, now, |hist| {
+        for cur in &fresh {
+            if let Some(prev) = hist.iter().rfind(|s| s.account == cur.account) {
+                if history::looks_like_credit_use(prev, cur) {
+                    applog::log(&format!(
+                        "credit use detected provider={} used {:.0}->{:.0} resets_at {:?}->{:?}",
+                        cur.provider, prev.weekly_used, cur.weekly_used, prev.weekly_resets_at, cur.weekly_resets_at
+                    ));
+                }
             }
         }
-    }
-    history::record(&mut hist, &fresh, now);
-    if hist.len() != before {
-        let _ = history::save(&hist_path, &hist);
-    }
-    let shares = model_shares(app, &cfg, &current, &hist, now);
+    });
+    let show_models = cfg.model_usage && current.iter().any(|r| r.provider == "claude");
+    let shares = if show_models { model_shares(&current, &hist) } else { HashMap::new() };
     let built = build(&Inputs { providers, emails: &emails, codex_credits: &codex_credits, manual: &manual, history: &hist, shares: &shares, now, tz_offset: cfg.tz_offset });
     let zh = zh_of(&app.state::<AppState>().config.lock().unwrap());
     crate::alert::on_rows(app, &built.rows, now, zh);
@@ -762,6 +741,10 @@ pub(crate) fn on_refresh(app: &AppHandle, providers: &[Provider]) {
     }
     save_last_view(&dir, &built.view);
     let _ = app.emit_to(PANEL, "plan", built.view);
+    if show_models {
+        let handle = app.clone();
+        modelusage_cache::refresh_in_background(claude_project_dirs(app), now - 8 * DAY, now, move || { rebuild(&handle); });
+    }
 }
 
 /// 用目前的快照重算（券或設定變動後）
@@ -1308,7 +1291,8 @@ mod tests {
         let cache = cache::load(&dir.join("cache.json"));
         let mut offline = cache::load_offline(&dir.join("offline.json"));
         let now = now_epoch();
-        crate::tabstatus::merge(&mut offline, &dir.join("claude-status"), now);
+        let current: Vec<i64> = cache.get("claude:default").and_then(|c| crate::merge::week_reset(&c.windows)).into_iter().collect();
+        crate::tabstatus::merge(&mut offline, &current, &dir.join("claude-status"), now);
         let providers: Vec<Provider> = cfg.accounts.iter().map(|a| snapshot::from_cache(a, a.extra, &cache, None, now)).collect();
         let mut providers = snapshot::with_offline(providers, &offline, &cfg.offline_hidden, now);
         for p in providers.iter_mut().filter(|p| !p.offline) {
@@ -1319,7 +1303,7 @@ mod tests {
             emails.insert(format!("offline:{}", cache::offline_id(&e.email)), e.email.to_lowercase());
         }
         let manual = credits::load(&dir.join("reset-credits.json"));
-        let hist = history::load(&dir.join("history.json"));
+        let hist = history::load(&dir.join("history.json")).unwrap();
         let codex: Vec<ResetCredit> = std::env::var("AITOKEN_CODEX_CREDITS").ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let empty = HashMap::new();
         let b = build(&Inputs { providers: &providers, emails: &emails, codex_credits: &codex, manual: &manual, history: &hist, shares: &empty, now, tz_offset: 8 * HOUR });

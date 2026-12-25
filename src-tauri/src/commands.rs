@@ -272,11 +272,12 @@ pub(crate) fn set_offline_visible(app: AppHandle, id: String, visible: bool) -> 
 pub(crate) fn forget_offline(app: AppHandle, id: String) -> SettingsDto {
     {
         let state = app.state::<AppState>();
+        // 鎖的順序和其他地方一樣：先 config 再 offline
+        let mut cfg = state.config.lock().unwrap();
         let mut off = state.offline.lock().unwrap();
         if cache::forget_offline(&mut off, &id) {
             cache::save_offline(&state.offline_path, &off);
         }
-        let mut cfg = state.config.lock().unwrap();
         cfg.offline_hidden.retain(|x| *x != id);
         let _ = cfg.save(&state.config_path);
     }

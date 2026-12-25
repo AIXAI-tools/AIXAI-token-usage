@@ -5,19 +5,32 @@ const RETENTION: i64 = 14 * 24 * 60 * 60;
 const THIRTY_MINUTES: i64 = 30 * 60;
 const SIX_HOURS: i64 = 6 * 60 * 60;
 
-pub fn load(path: &Path) -> Vec<Sample> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// 沒有檔案 → 空清單。內容壞掉 → 壞檔改名留存（history.broken-<時間>.json），當成空清單。
+/// 其他讀取錯誤（例如暫時被鎖住）→ 重試後仍失敗就回錯誤，呼叫端不可拿空清單去存檔
+pub fn load(path: &Path) -> std::io::Result<Vec<Sample>> {
+    let mut tries = 0;
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if tries >= 3 => return Err(e),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    };
+    if let Ok(h) = serde_json::from_slice(&bytes) {
+        return Ok(h);
+    }
+    let kept = path.with_file_name(format!("history.broken-{}.json", crate::model::now_epoch()));
+    std::fs::rename(path, &kept)?;
+    crate::applog::log("history file broken; kept aside as history.broken-*.json");
+    Ok(Vec::new())
 }
 
 pub fn save(path: &Path, h: &[Sample]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let text = serde_json::to_string_pretty(h).map_err(std::io::Error::other)?;
-    std::fs::write(path, text)
+    crate::atomic::write(path, &serde_json::to_vec_pretty(h)?)
 }
 
 pub fn record(h: &mut Vec<Sample>, new: &[Sample], now: i64) {
@@ -105,10 +118,13 @@ pub fn looks_like_credit_use(prev: &Sample, cur: &Sample) -> bool {
         && prev.weekly_used - cur.weekly_used >= 50.0
 }
 
+/// 時間 t 登入的是哪個帳號：t 之前 6 小時內最近一筆。h 必須依時間排好（record 會排）
 pub fn account_at(h: &[Sample], provider: &str, t: i64) -> Option<String> {
-    h.iter()
-        .filter(|s| s.provider == provider && s.t <= t && t.saturating_sub(s.t) <= SIX_HOURS)
-        .max_by_key(|s| s.t)
+    h[..h.partition_point(|s| s.t <= t)]
+        .iter()
+        .rev()
+        .take_while(|s| t.saturating_sub(s.t) <= SIX_HOURS)
+        .find(|s| s.provider == provider)
         .map(|s| s.account.clone())
 }
 
@@ -118,6 +134,30 @@ mod tests {
 
     fn sample(t: i64, account: &str, provider: &str, used: f64, reset: Option<i64>) -> Sample {
         Sample { t, account: account.into(), provider: provider.into(), weekly_used: used, weekly_resets_at: reset, five_used: None }
+    }
+
+    #[test]
+    fn account_at_matches_full_scan() {
+        let slow = |h: &[Sample], p: &str, t: i64| {
+            h.iter().filter(|s| s.provider == p && s.t <= t && t - s.t <= SIX_HOURS).max_by_key(|s| s.t).map(|s| s.account.clone())
+        };
+        let mut seed = 7u64;
+        let mut rnd = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        // 時間範圍刻意小一點，讓同一秒有好幾筆；中間留一段超過 6 小時的空白
+        let mut h: Vec<Sample> = (0..2000)
+            .map(|_| {
+                let t = rnd(900) as i64 * 40 + if rnd(2) == 0 { 0 } else { 90_000 };
+                sample(t, &format!("a{}", rnd(5)), ["claude", "codex", "antigravity"][rnd(3) as usize], 1.0, None)
+            })
+            .collect();
+        h.sort_by_key(|s| s.t);
+        for _ in 0..500 {
+            let (t, p) = (rnd(140_000) as i64 - 1000, ["claude", "codex", "antigravity", "none"][rnd(4) as usize]);
+            assert_eq!(account_at(&h, p, t), slow(&h, p, t), "{p} {t}");
+        }
     }
 
     #[test]

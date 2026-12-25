@@ -1,10 +1,6 @@
 use crate::plan_types::{ModelShare, ModelUsage, ResetCredit};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::fs;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
-use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Weights {
@@ -54,52 +50,41 @@ fn weighted(f: &str, input: u64, output: u64, cache_read: u64, cache_write: u64)
     input as f64 * w.input + output as f64 * w.output + cache_read as f64 * w.cache_read + cache_write as f64 * w.cache_write
 }
 
-/// 回傳（時間, 用量, 去重用的鍵）。同一則回應會在紀錄裡出現多次（每個內容區塊一行），鍵相同的只算一次
-fn parse_usage(line: &str) -> Option<(i64, ModelUsage, Option<String>)> {
+/// 一行紀錄裡的用量。key：同一則回應會在紀錄裡出現多次（每個內容區塊一行），鍵相同的只算一次
+pub struct Entry {
+    pub time: i64,
+    pub key: Option<String>,
+    pub family: &'static str,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+/// 解析一行（含或不含換行都可以）；沒有用量、壞行、不是 UTF-8 都回 None
+pub fn parse_line(line: &[u8]) -> Option<Entry> {
+    let line = std::str::from_utf8(line).ok()?;
+    if !line.contains("\"usage\"") { return None; }
     let row: RawLine = serde_json::from_str(line).ok()?;
-    let timestamp = parse_iso8601(row.timestamp.as_deref()?)?;
+    let time = parse_iso8601(row.timestamp.as_deref()?)?;
     let msg = row.message?;
     let key = msg.id.as_ref().map(|id| format!("{id}:{}", row.request_id.as_deref().unwrap_or("")));
     let model = msg.model?;
     if model == "<synthetic>" { return None; }
     let usage = msg.usage?;
     let number = |v: Option<u64>| v.unwrap_or(0);
-    let fam = family(&model);
-    let (input, output, cache_read, cache_write) = (
-        number(usage.input_tokens), number(usage.output_tokens),
-        number(usage.cache_read_input_tokens), number(usage.cache_creation_input_tokens),
-    );
-    Some((timestamp, ModelUsage {
-        family: fam.to_string(), input, output, cache_read, cache_write,
-        weighted: weighted(fam, input, output, cache_read, cache_write),
-    }, key))
+    Some(Entry {
+        time, key, family: family(&model),
+        input: number(usage.input_tokens), output: number(usage.output_tokens),
+        cache_read: number(usage.cache_read_input_tokens), cache_write: number(usage.cache_creation_input_tokens),
+    })
 }
 
-pub fn scan(projects_dir: &Path, since: i64) -> Vec<(i64, ModelUsage)> {
-    fn visit(path: &Path, since: i64, rows: &mut Vec<(i64, ModelUsage)>, seen: &mut std::collections::HashSet<String>) {
-        let Ok(entries) = fs::read_dir(path) else { return };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() { visit(&p, since, rows, seen); continue; }
-            if p.extension().and_then(|x| x.to_str()) != Some("jsonl") { continue; }
-            let Ok(meta) = fs::metadata(&p) else { continue };
-            let Ok(modified) = meta.modified() else { continue };
-            let Ok(modified) = modified.duration_since(UNIX_EPOCH) else { continue };
-            if modified.as_secs() < since.max(0) as u64 { continue; }
-            let Ok(file) = fs::File::open(&p) else { continue };
-            for line in BufReader::new(file).lines().map_while(Result::ok) {
-                if !line.contains("\"usage\"") { continue; }
-                if let Some((t, usage, key)) = parse_usage(&line) {
-                    if key.is_some_and(|k| !seen.insert(k)) { continue; }
-                    rows.push((t, usage));
-                }
-            }
-        }
+pub fn usage_of(family: &str, input: u64, output: u64, cache_read: u64, cache_write: u64) -> ModelUsage {
+    ModelUsage {
+        family: family.to_string(), input, output, cache_read, cache_write,
+        weighted: weighted(family, input, output, cache_read, cache_write),
     }
-    let mut rows = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    visit(projects_dir, since, &mut rows, &mut seen);
-    rows
 }
 
 pub fn by_account(
@@ -180,7 +165,6 @@ fn parse_iso8601(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::UNIX_EPOCH;
 
     #[test]
     fn families_and_iso_times() {
@@ -189,21 +173,6 @@ mod tests {
         assert_eq!(parse_iso8601("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso8601("1970-01-01T00:00:00.123Z"), Some(0));
         assert_eq!(parse_iso8601("2026-11-14T06:20:03.123Z"), Some(1794637203));
-    }
-
-    #[test]
-    fn scan_filters_rows_and_old_files() {
-        let root = std::env::temp_dir().join(format!("modelusage-{}", std::process::id()));
-        fs::create_dir_all(root.join("nested")).unwrap();
-        let file = root.join("nested/a.jsonl");
-        fs::write(&file, concat!(
-            "{\"timestamp\":\"2026-11-14T06:20:03.123Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":2,\"output_tokens\":1},\"content\":[\"PRIVATE\"]}}\n",
-            "{\"timestamp\":\"2026-11-14T06:20:03Z\",\"message\":{\"model\":\"x\"}}\n",
-            "{\"timestamp\":\"2026-11-14T06:20:03Z\",\"message\":{\"model\":\"<synthetic>\",\"usage\":{}}}\n",
-            "{broken \"usage\"\n")).unwrap();
-        let modified = fs::metadata(&file).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        assert!(scan(&root, modified + 1).is_empty());
-        assert_eq!(scan(&root, 0).len(), 1);
     }
 
     #[test]
@@ -218,21 +187,6 @@ mod tests {
         assert_eq!(summary(&s, &["fable".into()]).len(),2);
         let credit = ResetCredit { id:"x".into(), provider:"claude".into(), account:"a".into(), kind:"model".into(), model:Some("opus".into()), max_refund_percent:Some(1.0), refill_five_hour:false, expires_at:None, source:"manual".into(), title:None };
         assert_eq!(refund_estimate(&s, &credit),1.0);
-    }
-
-    #[test]
-    fn same_response_logged_twice_counts_once() {
-        let dir = std::env::temp_dir().join(format!("aitoken-mu-dedup-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
-        let line = r#"{"timestamp":"2026-11-14T06:20:03.123Z","requestId":"req_1","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":20}}}"#;
-        let other = r#"{"timestamp":"2026-11-14T06:21:00Z","requestId":"req_2","message":{"id":"msg_2","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2}}}"#;
-        fs::write(dir.join("a.jsonl"), format!("{line}
-{line}
-{other}
-")).unwrap();
-        let rows = scan(&dir, 0);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows.iter().map(|(_, u)| u.output).sum::<u64>(), 22);
     }
 
     #[test]

@@ -44,7 +44,8 @@ pub(crate) fn do_refresh(app: &AppHandle) -> Snapshot {
     *state.cache.lock().unwrap() = cache;
     // 換出去的帳號如果在別的分頁（獨立設定資料夾）使用中，改用那個分頁寫的數字
     if let Some(dir) = state.config_path.parent() {
-        crate::tabstatus::merge(&mut offline, &dir.join("claude-status"), now);
+        let current: Vec<i64> = providers.iter().filter(|p| p.id == "claude").filter_map(|p| crate::merge::week_reset(&p.windows)).collect();
+        crate::tabstatus::merge(&mut offline, &current, &dir.join("claude-status"), now);
     }
     let offline_changed = offline != *state.offline.lock().unwrap();
     if offline_changed {
@@ -75,11 +76,12 @@ pub(crate) fn do_refresh(app: &AppHandle) -> Snapshot {
         s.clone()
     };
     state.refreshing.store(false, Ordering::SeqCst);
+    // 先更新圖示和面板，其他工作排在後面，不讓畫面等
+    update_tray(app, &snap);
+    let _ = app.emit_to(PANEL, "snapshot", snap.clone());
     crate::terminal::write_now(app); // Claude Code 狀態列後面接的 Codex／agy 額度
     crate::planview::on_refresh(app, &snap.providers); // 重置券、每日目標、模型用量
     crate::gcredits::sync_daily(app);
-    update_tray(app, &snap);
-    let _ = app.emit_to(PANEL, "snapshot", snap.clone());
     snap
 }
 

@@ -20,11 +20,8 @@ pub fn load(path: &Path) -> Cache {
 }
 
 pub fn save(path: &Path, cache: &Cache) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(cache) {
-        let _ = std::fs::write(path, text);
+    if let Ok(text) = serde_json::to_vec_pretty(cache) {
+        let _ = crate::atomic::write(path, &text);
     }
 }
 
@@ -46,11 +43,8 @@ pub fn load_offline(path: &Path) -> Offline {
 }
 
 pub fn save_offline(path: &Path, offline: &Offline) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(offline) {
-        let _ = std::fs::write(path, text);
+    if let Ok(text) = serde_json::to_vec_pretty(offline) {
+        let _ = crate::atomic::write(path, &text);
     }
 }
 
