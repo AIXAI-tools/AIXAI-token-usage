@@ -320,81 +320,21 @@ pub fn parse_live_limits(v: &Value) -> Vec<UsageWindow> {
 
 // ---------- 備援：讀本機對話紀錄最後一筆 rate_limits（只取額度欄位） ----------
 
-fn fetch_local_log(dir: Option<&Path>) -> Option<Provider> {
-    let base = match dir {
-        Some(d) => d.to_path_buf(),
-        None => PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".codex"),
-    };
-    let sessions = base.join("sessions");
-    let file = newest_rollout(&sessions)?;
-    let modified = std::fs::metadata(&file)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64);
-    let text = std::fs::read_to_string(&file).ok()?;
-    let line = text.lines().rev().find(|l| l.contains("\"rate_limits\""))?;
-    let v: Value = serde_json::from_str(line).ok()?;
-    let rl = find_key(&v, "rate_limits")?;
-    let windows = parse_log_limits(rl);
-    if windows.is_empty() {
-        return None;
+/// dir＝None 用預設的 ~/.codex
+pub fn home(dir: Option<&Path>) -> Option<PathBuf> {
+    match dir {
+        Some(d) => Some(d.to_path_buf()),
+        None => Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".codex")),
     }
+}
+
+fn fetch_local_log(dir: Option<&Path>) -> Option<Provider> {
+    let reading = crate::codex_tail::latest(&home(dir)?.join("sessions"))?;
     let mut p = Provider::placeholder("codex", "ok");
     p.source = Some("local_log".into());
-    p.as_of = modified;
-    p.windows = windows;
+    p.as_of = Some(reading.at);
+    p.windows = reading.windows;
     Some(p)
-}
-
-/// sessions/YYYY/MM/DD/rollout-*.jsonl：依名稱倒序找最新一個檔案
-fn newest_rollout(dir: &PathBuf) -> Option<PathBuf> {
-    fn sorted_desc(dir: &PathBuf) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path()).collect();
-        v.sort();
-        v.reverse();
-        v
-    }
-    for y in sorted_desc(dir).into_iter().filter(|p| p.is_dir()) {
-        for m in sorted_desc(&y).into_iter().filter(|p| p.is_dir()) {
-            for d in sorted_desc(&m).into_iter().filter(|p| p.is_dir()) {
-                if let Some(f) = sorted_desc(&d).into_iter().find(|p| {
-                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-                }) {
-                    return Some(f);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
-    match v {
-        Value::Object(m) => m.get(key).or_else(|| m.values().find_map(|x| find_key(x, key))),
-        Value::Array(a) => a.iter().find_map(|x| find_key(x, key)),
-        _ => None,
-    }
-}
-
-/// 解析本機紀錄（snake_case）
-pub fn parse_log_limits(rl: &Value) -> Vec<UsageWindow> {
-    let mut out = vec![];
-    for key in ["primary", "secondary"] {
-        let Some(w) = rl.get(key).filter(|w| w.is_object()) else { continue };
-        let (Some(used), Some(mins)) = (
-            w.get("used_percent").and_then(Value::as_f64),
-            w.get("window_minutes").and_then(Value::as_u64),
-        ) else {
-            continue;
-        };
-        out.push(UsageWindow::new(
-            WindowLabel::from_minutes(mins, None),
-            used,
-            w.get("resets_at").and_then(Value::as_i64),
-        ));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -425,15 +365,6 @@ mod tests {
             "primary": { "usedPercent": 10, "windowDurationMins": 300, "resetsAt": null } } } });
         let w = parse_live_limits(&v);
         assert_eq!(w[0].label.bucket.as_deref(), Some("Pro 模型"));
-    }
-
-    #[test]
-    fn parses_log_line() {
-        let line = r#"{"timestamp":"x","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":6.0,"window_minutes":300,"resets_at":1793686963},"secondary":{"used_percent":93.0,"window_minutes":10080,"resets_at":1793895360}}}}"#;
-        let v: Value = serde_json::from_str(line).unwrap();
-        let w = parse_log_limits(find_key(&v, "rate_limits").unwrap());
-        assert_eq!(w.len(), 2);
-        assert_eq!(w[0].used_percent, 6.0);
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod claude_cli;
 mod cloudassist;
 mod codex;
 mod codex_store;
+mod codex_tail;
 mod colab;
 mod commands;
 mod config;
@@ -16,10 +17,13 @@ mod credstore;
 pub mod gauth;
 mod feedback;
 mod flowcredits;
+mod fswatch;
 mod gbilling;
 mod gcredits;
 mod history;
+mod hub;
 mod ledger;
+mod live;
 mod manus;
 mod merge;
 mod model;
@@ -32,6 +36,7 @@ mod museusage;
 mod notify;
 mod plan_types;
 mod pace;
+mod planlive;
 mod planner;
 mod planview;
 mod refresh;
@@ -57,7 +62,6 @@ use config::Config;
 use model::{now_epoch, Provider, Snapshot};
 use snapshot::{from_cache, with_offline};
 use state::{zh_of, AppState};
-use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -126,7 +130,7 @@ pub fn run() {
             watch::check_models_now,
             watch::dismiss_model_change,
             watch::report_model_change,
-            planview::get_plan_view,
+            planlive::get_plan_view,
             planview::get_plan_cfg,
             planview::set_plan_cfg,
             planview::add_manual_credit,
@@ -183,8 +187,9 @@ pub fn run() {
             let zh = zh_of(&cfg);
             let lang = cfg.language.clone();
             app.manage(AppState {
-                snapshot: Mutex::new(Snapshot { updated_at: None, refreshing: true, providers }),
-                refreshing: AtomicBool::new(false),
+                snapshot: Mutex::new(Snapshot { rev: 0, updated_at: None, refreshing: true, providers }),
+                gate: Mutex::default(),
+                saved: Mutex::default(),
                 last_hidden: Mutex::new(None),
                 config: Mutex::new(cfg),
                 config_path,
@@ -193,7 +198,6 @@ pub fn run() {
                 offline: Mutex::new(offline),
                 offline_path,
                 tracker: Mutex::new(notify::Tracker::default()),
-                menu: Mutex::new(None),
                 update: Mutex::new(update::Shared::new()),
                 reports: Mutex::new(reports::Store::load(&reports_path)),
                 reports_path,
@@ -205,15 +209,21 @@ pub fn run() {
             updater::spawn_check_loop(app.handle());
             reporting::spawn_reply_loop(app.handle());
             refresh::spawn_refresh_loop(app.handle());
+            live::start(app.handle());
+            gcredits::spawn_daily(app.handle());
             watch::start(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building AIXAI Token Usage")
-        .run(|_app, event| {
+        .run(|app, event| match event {
             // 面板關掉後沒有任何視窗，Tauri 預設會結束程式；只有右鍵「結束」（帶 exit code）才真的結束
-            if let RunEvent::ExitRequested { code: None, api, .. } = event {
-                api.prevent_exit();
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            // 即時數字和用量歷史不是每次變動都存檔，結束前補存
+            RunEvent::Exit => {
+                hub::save(&app.state::<AppState>());
+                ledger::flush();
             }
+            _ => {}
         });
 }

@@ -448,7 +448,20 @@ pub(crate) fn sync(app: &AppHandle) -> GCreditsView {
     save(&p, &store);
     current_view(&store)
 }
-pub(crate) fn sync_daily(app: &AppHandle) {
+
+/// 每日帳單同步：自己一條執行緒，網路慢也不會拖到額度更新。開程式一分鐘後看一次，之後每半小時看滿一天了沒
+pub(crate) fn spawn_daily(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        loop {
+            sync_daily(&app);
+            std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+        }
+    });
+}
+
+fn sync_daily(app: &AppHandle) {
     if !crate::gauth::is_connected() {
         return;
     }

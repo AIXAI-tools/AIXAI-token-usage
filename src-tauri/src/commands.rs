@@ -2,8 +2,8 @@
 use crate::cache;
 use crate::config;
 use crate::model::{mask_email, Snapshot};
-use crate::refresh::{do_refresh, emit_snapshot, refresh_soon};
-use crate::snapshot::rebuild_offline_cards;
+use crate::hub;
+use crate::refresh::{emit_snapshot, refresh_all, refresh_soon};
 use crate::state::{zh_of, AppState};
 use crate::tray::{change_language, panel_width, place_panel, reveal_panel, PANEL};
 use crate::applog;
@@ -176,9 +176,11 @@ pub(crate) fn get_snapshot(state: State<AppState>) -> Snapshot {
     state.snapshot.lock().unwrap().clone()
 }
 
+/// 開始更新就馬上回目前的快照（標著更新中），數字查到一家就用 snapshot 事件送一家
 #[tauri::command]
-pub(crate) async fn refresh(app: AppHandle) -> Result<Snapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || do_refresh(&app)).await.map_err(|e| e.to_string())
+pub(crate) fn refresh(app: AppHandle) -> Snapshot {
+    refresh_all(&app);
+    get_snapshot(app.state::<AppState>())
 }
 
 #[tauri::command]
@@ -223,39 +225,33 @@ pub(crate) fn start_view() -> String {
 
 #[tauri::command]
 pub(crate) fn set_account(app: AppHandle, key: String, name: Option<String>, visible: Option<bool>) -> SettingsDto {
-    let mut newly_visible = false;
+    let mut newly_visible = None;
+    let state = app.state::<AppState>();
     {
-        let state = app.state::<AppState>();
         let mut cfg = state.config.lock().unwrap();
         if let Some(a) = cfg.find_mut(&key) {
             if let Some(n) = name {
                 a.name = n.trim().chars().take(24).collect();
             }
             if let Some(v) = visible {
-                newly_visible = v && !a.visible;
+                newly_visible = config::PLATFORMS.into_iter().find(|p| v && !a.visible && *p == a.provider);
                 a.visible = v;
             }
         }
         let _ = cfg.save(&state.config_path);
-        // 同步到目前畫面上的資料
-        let mut snap = state.snapshot.lock().unwrap();
-        if let (Some(a), Some(p)) = (cfg.accounts.iter().find(|a| a.id == key), snap.providers.iter_mut().find(|p| p.key == key)) {
-            p.name = a.name.clone();
-            p.visible = a.visible;
-        }
     }
+    hub::touch(&state);
     emit_snapshot(&app);
-    if newly_visible {
-        refresh_soon(&app);
+    if let Some(family) = newly_visible {
+        refresh_soon(&app, &[family]);
     }
     settings_dto(&app)
 }
 
-
 #[tauri::command]
 pub(crate) fn set_offline_visible(app: AppHandle, id: String, visible: bool) -> SettingsDto {
+    let state = app.state::<AppState>();
     {
-        let state = app.state::<AppState>();
         let mut cfg = state.config.lock().unwrap();
         cfg.offline_hidden.retain(|x| *x != id);
         if !visible {
@@ -263,43 +259,38 @@ pub(crate) fn set_offline_visible(app: AppHandle, id: String, visible: bool) -> 
         }
         let _ = cfg.save(&state.config_path);
     }
-    rebuild_offline_cards(&app);
+    hub::touch(&state);
     emit_snapshot(&app);
     settings_dto(&app)
 }
 
 #[tauri::command]
 pub(crate) fn forget_offline(app: AppHandle, id: String) -> SettingsDto {
+    let state = app.state::<AppState>();
     {
-        let state = app.state::<AppState>();
-        // 鎖的順序和其他地方一樣：先 config 再 offline
         let mut cfg = state.config.lock().unwrap();
-        let mut off = state.offline.lock().unwrap();
-        if cache::forget_offline(&mut off, &id) {
-            cache::save_offline(&state.offline_path, &off);
-        }
         cfg.offline_hidden.retain(|x| *x != id);
         let _ = cfg.save(&state.config_path);
     }
-    rebuild_offline_cards(&app);
+    hub::with_quota(&state, |q| cache::forget_offline(q.offline, &id));
+    hub::save(&state);
     emit_snapshot(&app);
     settings_dto(&app)
 }
 
 #[tauri::command]
 pub(crate) fn remove_account(app: AppHandle, key: String) -> SettingsDto {
-    {
-        let state = app.state::<AppState>();
-        let removable = state.snapshot.lock().unwrap().providers.iter().any(|p| p.key == key && p.removable);
-        if removable {
+    let state = app.state::<AppState>();
+    let removable = state.snapshot.lock().unwrap().providers.iter().any(|p| p.key == key && p.removable);
+    if removable {
+        {
             let mut cfg = state.config.lock().unwrap();
             cfg.accounts.retain(|a| a.id != key);
             let _ = cfg.save(&state.config_path);
-            let mut cache = state.cache.lock().unwrap();
-            cache.remove(&key);
-            cache::save(&state.cache_path, &cache);
-            state.snapshot.lock().unwrap().providers.retain(|p| p.key != key);
         }
+        // 設定裡先拿掉：正在查的那次回來時就會被丟掉
+        hub::with_quota(&state, |q| q.cache.remove(&key));
+        hub::save(&state);
     }
     emit_snapshot(&app);
     settings_dto(&app)
@@ -343,7 +334,7 @@ pub(crate) fn detect_accounts(app: AppHandle) -> (SettingsDto, usize) {
         }
     }
     if added > 0 {
-        refresh_soon(&app);
+        refresh_soon(&app, &["claude", "codex"]);
     }
     (settings_dto(&app), added)
 }

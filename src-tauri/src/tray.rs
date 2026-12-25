@@ -1,6 +1,6 @@
 //! 系統匣圖示、右鍵選單、面板視窗建立／銷毀
 use crate::model::{Provider, Snapshot};
-use crate::refresh::refresh_soon;
+use crate::refresh::refresh_all;
 use crate::state::{zh_of, AppState, MenuItems};
 use crate::ring;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,9 +31,20 @@ pub(crate) fn lefts(snap: &Snapshot) -> [Option<f64>; 3] {
     [get("codex"), get("claude"), get("antigravity")]
 }
 
-pub(crate) fn update_tray(app: &AppHandle, snap: &Snapshot) {
+/// 更新圓環圖示：交給主執行緒做，做的當下才拿快照，所以不會畫到舊的；三個數字都沒變就不重畫
+pub(crate) fn update_tray(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || draw_tray(&handle));
+}
+
+fn draw_tray(app: &AppHandle) {
+    static DRAWN: Mutex<Option<[Option<i64>; 3]>> = Mutex::new(None);
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-    let l = lefts(snap);
+    let l = lefts(&app.state::<AppState>().snapshot.lock().unwrap());
+    let shown = l.map(|v| v.map(|x| x.round() as i64));
+    if DRAWN.lock().unwrap().replace(shown) == Some(shown) {
+        return;
+    }
     let _ = tray.set_icon(Some(Image::new_owned(ring::draw(l), ring::SIZE, ring::SIZE)));
     let fmt = |v: Option<f64>| v.map_or("—".to_string(), |x| format!("{}%", x.round()));
     let tip = format!(
@@ -174,7 +185,7 @@ pub(crate) fn apply_menu_language(app: &AppHandle) {
         let c = state.config.lock().unwrap();
         (zh_of(&c), c.language.clone())
     };
-    let Some(m) = state.menu.lock().unwrap().take() else { return };
+    let Some(m) = app.try_state::<MenuItems>() else { return };
     let tr = |a: &'static str, b: &'static str| if zh { a } else { b };
     let _ = m.refresh.set_text(tr("立即重新整理", "Refresh now"));
     let _ = m.lang_menu.set_text(tr("語言", "Language"));
@@ -187,7 +198,6 @@ pub(crate) fn apply_menu_language(app: &AppHandle) {
     let _ = m.lang_zh.set_checked(lang == "zh-TW");
     let _ = m.lang_en.set_checked(lang == "en");
     let _ = m.autostart.set_checked(app.autolaunch().is_enabled().unwrap_or(false));
-    *state.menu.lock().unwrap() = Some(m);
 }
 
 pub(crate) fn change_language(app: &AppHandle, lang: &str) {
@@ -243,7 +253,7 @@ pub(crate) fn build_tray(app: &mut tauri::App, zh: bool, lang: &str) -> tauri::R
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&refresh_item, &sep1, &lang_menu, &autostart, &sep2, &quit_item])?;
-    *app.state::<AppState>().menu.lock().unwrap() = Some(MenuItems {
+    app.manage(MenuItems {
         refresh: refresh_item,
         lang_menu,
         lang_system,
@@ -259,7 +269,7 @@ pub(crate) fn build_tray(app: &mut tauri::App, zh: bool, lang: &str) -> tauri::R
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "refresh" => refresh_soon(app),
+            "refresh" => refresh_all(app),
             "autostart" => toggle_autostart(app),
             "quit" => app.exit(0),
             id => {

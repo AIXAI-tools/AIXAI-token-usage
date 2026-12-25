@@ -1,21 +1,20 @@
 //! Provider 組裝、快取／離線卡片
 use crate::cache::{self, Cache, CacheEntry, Offline};
 use crate::config::AccountCfg;
-use crate::model::{mask_email, now_epoch, Provider, Reason, UsageWindow};
+use crate::model::{mask_email, Provider, Reason, UsageWindow};
 use crate::state::AppState;
 use crate::{antigravity, applog, claude, codex, merge};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
 
 // ---------- 組出每個帳號的結果 ----------
 
 /// 一次查詢的結果：成功＝(窗口, 來源)；失敗＝原因
 pub(crate) struct Fetched {
-    email: Option<String>,
-    as_of: Option<i64>,
-    outcome: Result<(Vec<UsageWindow>, &'static str), Reason>,
+    pub(crate) email: Option<String>,
+    pub(crate) as_of: Option<i64>,
+    pub(crate) outcome: Result<(Vec<UsageWindow>, &'static str), Reason>,
     /// 官方這次沒給單一模型清單：沿用上次的單一模型窗口
-    keep_scoped: bool,
+    pub(crate) keep_scoped: bool,
 }
 
 pub(crate) fn base_provider(a: &AccountCfg, removable: bool) -> Provider {
@@ -60,15 +59,17 @@ pub(crate) fn cfg_dir(a: &AccountCfg) -> Option<PathBuf> {
     }
 }
 
-fn fetch_platform_in(app_dir: &Path, a: &AccountCfg) -> Fetched {
+/// 向官方查一個帳號（慢，不可拿著鎖呼叫）
+pub(crate) fn fetch_platform_in(app_dir: &Path, a: &AccountCfg) -> Fetched {
     match a.provider.as_str() {
         "codex" => {
             let dir = cfg_dir(a);
             let p = codex::fetch(dir.as_deref());
             let email = p.account_full.clone();
             if p.status == "ok" {
-                let src = if p.source.as_deref() == Some("local_log") { "local_log" } else { "live" };
-                Fetched { email, as_of: None, outcome: Ok((p.windows, src)), keep_scoped: false }
+                // 本機紀錄要標紀錄裡的時間；即時的用開始查的時間
+                let (src, as_of) = if p.source.as_deref() == Some("local_log") { ("local_log", p.as_of) } else { ("live", None) };
+                Fetched { email, as_of, outcome: Ok((p.windows, src)), keep_scoped: false }
             } else {
                 Fetched { email, as_of: None, outcome: Err(p.reason.unwrap_or_else(|| Reason::new("no_data"))), keep_scoped: false }
             }
@@ -98,6 +99,17 @@ fn vet(a: &AccountCfg, mut f: Fetched, cache: &Cache, offline: &Offline, now: i6
         .map(|c| merge::Known { windows: &c.windows, at: c.queried_at })
         .or_else(|| away.filter(|_| a.provider == "claude").map(|o| merge::Known { windows: &o.windows, at: o.queried_at }));
     if *source == "live" {
+        // 查詢途中已經收過更新的即時數字：官方這份比較舊，只能往上加，不然畫面會先跳回舊數字。
+        // 一口氣少很多不是差這幾秒造成的（用了重置券），照官方
+        if let Some(c) = mine.filter(|c| c.queried_at > now && !merge::big_drop(&c.windows, windows)) {
+            if let Ok(w) = merge::indirect(&a.provider, known, &[], windows, now) {
+                *windows = w;
+            } else {
+                *windows = c.windows.clone();
+            }
+            f.as_of = Some(c.queried_at);
+            return f;
+        }
         if let Some(k) = known {
             merge::steady(k.windows, windows, f.keep_scoped, now);
         }
@@ -121,16 +133,9 @@ fn vet(a: &AccountCfg, mut f: Fetched, cache: &Cache, offline: &Offline, now: i6
     f
 }
 
-/// 查詢一個帳號；成功且為即時資料時更新快取；失敗時退回快取
-pub(crate) fn fetch_account(a: &AccountCfg, removable: bool, cache: &mut Cache, offline: &mut Offline, now: i64) -> Provider {
-    // 保留 refresh 呼叫介面；Windows 資料根目錄與 Tauri app_config_dir 相同。
-    let app_dir = crate::config::data_dir(std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("tools.aixai.token-usage")));
-    let Some(app_dir) = app_dir else { return from_cache(a, removable, cache, Some(Reason::new("no_data")), now) };
-    fetch_account_in(&app_dir, a, removable, cache, offline, now)
-}
-
-fn fetch_account_in(app_dir: &Path, a: &AccountCfg, removable: bool, cache: &mut Cache, offline: &mut Offline, now: i64) -> Provider {
-    let f = vet(a, fetch_platform_in(app_dir, a), cache, offline, now);
+/// 把查到的結果套用到快取，組出卡片（由 hub 在鎖裡呼叫）：成功就更新快取，失敗時退回快取
+pub(crate) fn settle(a: &AccountCfg, removable: bool, f: Fetched, cache: &mut Cache, offline: &mut Offline, now: i64) -> Provider {
+    let f = vet(a, f, cache, offline, now);
     match f.outcome {
         Ok((windows, source)) => {
             let mut p = base_provider(a, removable);
@@ -221,37 +226,31 @@ pub(crate) fn agy_id(email: &Option<String>) -> String {
     format!("antigravity:{}", email.as_deref().unwrap_or("default"))
 }
 
-/// 目前設定裡的帳號清單（含 agy 目前登入的帳號）
-pub(crate) fn current_accounts(app: &AppHandle) -> (Vec<AccountCfg>, String) {
-    let state = app.state::<AppState>();
-    let agy_current = agy_id(&antigravity::active_email());
+/// 這一家在設定裡的帳號；agy 會補上目前登入的帳號，並回傳它的代號（其他家是空字串）
+pub(crate) fn accounts_of(state: &AppState, family: &str) -> (Vec<AccountCfg>, String) {
+    let agy_current = if family == "antigravity" { agy_id(&antigravity::active_email()) } else { String::new() };
     let mut cfg = state.config.lock().unwrap();
-    if !cfg.accounts.iter().any(|a| a.id == agy_current) {
+    if !agy_current.is_empty() && !cfg.accounts.iter().any(|a| a.id == agy_current) {
         let email = agy_current.strip_prefix("antigravity:").unwrap_or("default").to_string();
         cfg.accounts.push(AccountCfg { id: agy_current.clone(), provider: "antigravity".into(), dir: Some(email), name: String::new(), visible: true, extra: false });
         cfg.sort_accounts();
         let _ = cfg.save(&state.config_path);
     }
-    (cfg.accounts.clone(), agy_current)
+    (cfg.accounts.iter().filter(|a| a.provider == family).cloned().collect(), agy_current)
 }
 
 pub(crate) fn is_removable(a: &AccountCfg, agy_current: &str) -> bool {
     a.extra || (a.provider == "antigravity" && a.id != agy_current)
 }
 
-/// 離線帳號卡片資料變動後，重建畫面上的離線卡片
-pub(crate) fn rebuild_offline_cards(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let hidden = state.config.lock().unwrap().offline_hidden.clone();
-    let offline = state.offline.lock().unwrap().clone();
-    let mut snap = state.snapshot.lock().unwrap();
-    snap.providers = with_offline(std::mem::take(&mut snap.providers), &offline, &hidden, now_epoch());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model;
+    use crate::model::{self, now_epoch};
+
+    fn fetch_account_in(app_dir: &Path, a: &AccountCfg, removable: bool, cache: &mut Cache, offline: &mut Offline, now: i64) -> Provider {
+        settle(a, removable, fetch_platform_in(app_dir, a), cache, offline, now)
+    }
 
     /// 每個帳號的每週重置時間不同，和真實情況一樣
     fn week_of(email: &str) -> i64 {

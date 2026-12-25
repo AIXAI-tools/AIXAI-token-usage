@@ -27,9 +27,10 @@ export type Provider = {
   account_masked?: string | null;
   account_full?: string | null;
   offline?: boolean;
+  refreshing?: boolean;
   windows: UsageWindow[];
 };
-export type Snapshot = { updated_at?: number | null; refreshing: boolean; providers: Provider[] };
+export type Snapshot = { rev?: number; updated_at?: number | null; refreshing: boolean; providers: Provider[] };
 export type AccountDto = {
   key: string;
   platform: Platform;

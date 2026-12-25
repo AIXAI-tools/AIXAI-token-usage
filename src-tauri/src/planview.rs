@@ -2,19 +2,17 @@
 //! 並負責兩種通知（每週用完、券快到期）與相關指令。計算本身在 planner.rs。
 use crate::model::{now_epoch, Provider, UsageWindow};
 use crate::plan_types::*;
-use crate::state::{zh_of, AppState};
-use crate::tray::PANEL;
-use crate::{applog, cache, credits, history, ledger, modelusage, modelusage_cache, pace, planner, snapshot};
+use crate::state::AppState;
+use crate::{applog, credits, history, modelusage, pace, planner};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
-const HOUR: i64 = 3600;
-const DAY: i64 = 86_400;
-const WEEK: i64 = 7 * DAY;
+pub(crate) const HOUR: i64 = 3600;
+pub(crate) const DAY: i64 = 86_400;
+pub(crate) const WEEK: i64 = 7 * DAY;
 const CLAUDE_USAGE_URL: &str = "https://claude.ai/settings/usage";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/codex/settings/usage";
 const LAST_VIEW_VERSION: i64 = 1;
@@ -39,19 +37,7 @@ impl Default for PlanCfg {
     }
 }
 
-#[derive(Default)]
-struct Shared {
-    view: Option<Value>,
-    notified: HashSet<String>,
-}
-static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
-
-fn with_shared<T>(f: impl FnOnce(&mut Shared) -> T) -> T {
-    let mut g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(Shared::default))
-}
-
-fn app_dir(app: &AppHandle) -> PathBuf {
+pub(crate) fn app_dir(app: &AppHandle) -> PathBuf {
     app.state::<AppState>().cache_path.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 fn cfg_path(dir: &Path) -> PathBuf {
@@ -60,19 +46,19 @@ fn cfg_path(dir: &Path) -> PathBuf {
 pub(crate) fn load_cfg(dir: &Path) -> PlanCfg {
     std::fs::read_to_string(cfg_path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
-fn save_cfg(dir: &Path, cfg: &PlanCfg) {
+pub(crate) fn save_cfg(dir: &Path, cfg: &PlanCfg) {
     if let Ok(t) = serde_json::to_string_pretty(cfg) {
         let _ = std::fs::write(cfg_path(dir), t);
     }
 }
 /// last-view.json：上次算好的面板資料。重新啟動時先顯示它，算完再換成最新的
-fn load_last_view(dir: &Path) -> Option<Value> {
+pub(crate) fn load_last_view(dir: &Path) -> Option<Value> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("last-view.json")).ok()?).ok()?;
     // 缺必要欄位（檔案壞掉）就當作沒有；欄位格式有變時改版號
     let ok = v["version"] == LAST_VIEW_VERSION && v["view"]["now"].is_i64() && ["pools", "rows", "todos"].iter().all(|k| v["view"][k].is_array());
     ok.then(|| v["view"].clone())
 }
-fn save_last_view(dir: &Path, view: &Value) {
+pub(crate) fn save_last_view(dir: &Path, view: &Value) {
     let _ = std::fs::write(dir.join("last-view.json"), json!({ "version": LAST_VIEW_VERSION, "view": view }).to_string());
 }
 
@@ -672,105 +658,6 @@ pub(crate) fn expiring_notice(rows: &[Row], provider: &str, t: i64, now: i64, zh
 
 // ───────── 接合：讀寫檔、Tauri 指令 ─────────
 
-fn emails_of(app: &AppHandle, providers: &[Provider]) -> HashMap<String, String> {
-    let mut map: HashMap<String, String> = providers.iter().filter_map(|p| p.account_full.as_ref().map(|e| (p.key.clone(), e.to_lowercase()))).collect();
-    for e in app.state::<AppState>().offline.lock().unwrap().iter() {
-        map.insert(format!("offline:{}", cache::offline_id(&e.email)), e.email.to_lowercase());
-    }
-    map
-}
-
-fn claude_project_dirs(app: &AppHandle) -> Vec<PathBuf> {
-    let cfg = app.state::<AppState>().config.lock().unwrap().clone();
-    let mut dirs: Vec<PathBuf> = cfg.accounts.iter().filter(|a| a.provider == "claude").filter_map(snapshot::cfg_dir).map(|d| d.join("projects")).collect();
-    dirs.sort();
-    modelusage_cache::unique_dirs(dirs)
-}
-
-fn model_shares(rows: &[Row], hist: &[Sample]) -> HashMap<String, Vec<ModelShare>> {
-    let since_of = |account: &str| rows.iter().find(|r| r.id == account).map_or(i64::MAX, |r| r.resets_at - WEEK);
-    let account_at = |t: i64| history::account_at(hist, "claude", t);
-    let grouped = modelusage_cache::with_rows(|m| modelusage::by_account(m, &account_at, &since_of));
-    grouped
-        .into_iter()
-        .filter_map(|(account, usages)| {
-            let used = rows.iter().find(|r| r.id == account).map(|r| 100.0 - r.weekly_left)?;
-            Some((account, modelusage::shares(&usages, used)))
-        })
-        .collect()
-}
-
-/// 每次查詢完呼叫：記歷史、重算、發通知、通知面板
-pub(crate) fn on_refresh(app: &AppHandle, providers: &[Provider]) {
-    let dir = app_dir(app);
-    let cfg = load_cfg(&dir);
-    let now = now_epoch();
-    let emails = emails_of(app, providers);
-    let codex_credits = crate::codex::last_credits();
-    let mut manual = credits::load(&dir.join("reset-credits.json"));
-    if credits::prune_expired(&mut manual, now) > 0 {
-        let _ = credits::save(&dir.join("reset-credits.json"), &manual);
-    }
-    let empty = HashMap::new();
-    let current = rows(&Inputs { providers, emails: &emails, codex_credits: &codex_credits, manual: &manual, history: &[], shares: &empty, now, tz_offset: cfg.tz_offset });
-    let fresh = samples(&current, now);
-    // 用券偵測：每週用量在重置時間前大降。記下前後的重置時間，用來確認用券後重置日期會不會變
-    let hist = ledger::record(&dir.join("history.json"), &fresh, now, |hist| {
-        for cur in &fresh {
-            if let Some(prev) = hist.iter().rfind(|s| s.account == cur.account) {
-                if history::looks_like_credit_use(prev, cur) {
-                    applog::log(&format!(
-                        "credit use detected provider={} used {:.0}->{:.0} resets_at {:?}->{:?}",
-                        cur.provider, prev.weekly_used, cur.weekly_used, prev.weekly_resets_at, cur.weekly_resets_at
-                    ));
-                }
-            }
-        }
-    });
-    let show_models = cfg.model_usage && current.iter().any(|r| r.provider == "claude");
-    let shares = if show_models { model_shares(&current, &hist) } else { HashMap::new() };
-    let built = build(&Inputs { providers, emails: &emails, codex_credits: &codex_credits, manual: &manual, history: &hist, shares: &shares, now, tz_offset: cfg.tz_offset });
-    let zh = zh_of(&app.state::<AppState>().config.lock().unwrap());
-    crate::alert::on_rows(app, &built.rows, now, zh);
-    let notes = with_shared(|s| {
-        s.view = Some(built.view.clone());
-        notices(&built.rows, &built.plans, &built.paces, now, zh, &mut s.notified)
-    });
-    for n in notes {
-        crate::alert::show(app, n);
-    }
-    save_last_view(&dir, &built.view);
-    let _ = app.emit_to(PANEL, "plan", built.view);
-    if show_models {
-        let handle = app.clone();
-        modelusage_cache::refresh_in_background(claude_project_dirs(app), now - 8 * DAY, now, move || { rebuild(&handle); });
-    }
-}
-
-/// 用目前的快照重算（券或設定變動後）
-fn rebuild(app: &AppHandle) -> Value {
-    let providers = app.state::<AppState>().snapshot.lock().unwrap().providers.clone();
-    on_refresh(app, &providers);
-    with_shared(|s| s.view.clone()).unwrap_or(Value::Null)
-}
-
-#[tauri::command]
-pub(crate) fn get_plan_view(app: AppHandle, tz_offset: Option<i64>) -> Value {
-    let dir = app_dir(&app);
-    let mut cfg = load_cfg(&dir);
-    let tz_changed = tz_offset.is_some_and(|tz| tz.abs() <= 14 * HOUR && tz != cfg.tz_offset);
-    if let (true, Some(tz)) = (tz_changed, tz_offset) {
-        cfg.tz_offset = tz;
-        save_cfg(&dir, &cfg);
-    }
-    match with_shared(|s| s.view.clone()) {
-        Some(v) if !tz_changed => v,
-        Some(_) => rebuild(&app),
-        // 剛啟動還沒算好：不在這裡算（會卡住畫面），先給上次的；啟動時的查詢算完會送 plan 事件
-        None => load_last_view(&dir).unwrap_or(Value::Null),
-    }
-}
-
 #[tauri::command]
 pub(crate) fn get_plan_cfg(app: AppHandle) -> PlanCfg {
     load_cfg(&app_dir(&app))
@@ -792,7 +679,7 @@ fn edit_credits(app: &AppHandle, f: impl FnOnce(&mut Vec<ManualCredit>) -> Resul
     let mut list = credits::load(&path);
     f(&mut list)?;
     credits::save(&path, &list).map_err(|e| e.to_string())?;
-    Ok(rebuild(app))
+    Ok(crate::planlive::rebuild(app))
 }
 
 #[tauri::command]
@@ -1288,19 +1175,19 @@ mod tests {
     fn real_data_view() {
         let dir = PathBuf::from(std::env::var("APPDATA").unwrap()).join("tools.aixai.token-usage");
         let cfg = crate::config::Config::load(&dir.join("config.json"));
-        let cache = cache::load(&dir.join("cache.json"));
-        let mut offline = cache::load_offline(&dir.join("offline.json"));
+        let cache = crate::cache::load(&dir.join("cache.json"));
+        let mut offline = crate::cache::load_offline(&dir.join("offline.json"));
         let now = now_epoch();
         let current: Vec<i64> = cache.get("claude:default").and_then(|c| crate::merge::week_reset(&c.windows)).into_iter().collect();
-        crate::tabstatus::merge(&mut offline, &current, &dir.join("claude-status"), now);
-        let providers: Vec<Provider> = cfg.accounts.iter().map(|a| snapshot::from_cache(a, a.extra, &cache, None, now)).collect();
-        let mut providers = snapshot::with_offline(providers, &offline, &cfg.offline_hidden, now);
+        crate::tabstatus::merge(&mut offline, &current, &crate::tabstatus::read_all(&dir.join("claude-status")), now);
+        let providers: Vec<Provider> = cfg.accounts.iter().map(|a| crate::snapshot::from_cache(a, a.extra, &cache, None, now)).collect();
+        let mut providers = crate::snapshot::with_offline(providers, &offline, &cfg.offline_hidden, now);
         for p in providers.iter_mut().filter(|p| !p.offline) {
             p.source = Some("live".into());
         }
         let mut emails: HashMap<String, String> = providers.iter().filter_map(|p| p.account_full.as_ref().map(|e| (p.key.clone(), e.to_lowercase()))).collect();
         for e in offline.iter() {
-            emails.insert(format!("offline:{}", cache::offline_id(&e.email)), e.email.to_lowercase());
+            emails.insert(format!("offline:{}", crate::cache::offline_id(&e.email)), e.email.to_lowercase());
         }
         let manual = credits::load(&dir.join("reset-credits.json"));
         let hist = history::load(&dir.join("history.json")).unwrap();

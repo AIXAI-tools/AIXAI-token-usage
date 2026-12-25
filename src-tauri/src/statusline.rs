@@ -200,7 +200,7 @@ pub(crate) fn install_claude_statusline(app: AppHandle, id: Option<String>) -> R
     for account in accounts.iter().filter(|a| a.provider == "claude" && id.as_ref().is_none_or(|id| id == &a.id)) {
         install(app_dir, &account.id, &account_dir(account).ok_or("io")?)?;
     }
-    refresh::refresh_soon(&app);
+    refresh::refresh_soon(&app, &["claude"]);
     dto(app_dir, &accounts)
 }
 

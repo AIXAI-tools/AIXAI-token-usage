@@ -201,6 +201,9 @@ pub fn write(app_dir: &Path, snap: &Snapshot, cfg: &TermCfg, zh: bool) {
 
 /// 每次查完額度、或改了設定時呼叫
 pub fn write_now(app: &AppHandle) {
+    // 三家的執行緒可能同時進來：排隊寫，而且進來後才拿快照，後寫的一定比較新
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let state = app.state::<AppState>();
     let Some(app_dir) = state.cache_path.parent() else { return };
     let zh = zh_of(&state.config.lock().unwrap());

@@ -111,6 +111,33 @@ pub fn indirect(provider: &str, known: Option<Known>, others: &[i64], new: &[Usa
     Ok(hide_idle_extras(out))
 }
 
+/// 間接來源不收時，值不值得馬上問官方：帳號對不上（可能換了帳號），或同一窗口一口氣少 20 以上（可能用了重置券）。
+/// 只少一點的是閒置分頁的舊數字，不用問
+pub fn worth_asking(provider: &str, known: &Known, others: &[i64], new: &[UsageWindow], now: i64) -> bool {
+    !matches!(is_owner(provider, known, others, new, now), Ok(true)) || big_drop(known.windows, new)
+}
+
+/// 同一個窗口一次差這麼多，不像正常使用
+const BIG_STEP: f64 = 20.0;
+
+/// 同一個窗口裡，新的比舊的多幾個百分點
+fn steps<'a>(known: &'a [UsageWindow], new: &'a [UsageWindow]) -> impl Iterator<Item = f64> + 'a {
+    new.iter().filter(|n| !n.reset_done).filter_map(|n| {
+        let same = |o: &&UsageWindow| same_window(o, n) && matches!((o.resets_at, n.resets_at), (Some(a), Some(b)) if same_reset(a, b));
+        known.iter().find(same).map(|o| n.used_percent - o.used_percent)
+    })
+}
+
+/// 一口氣變少：可能用了重置券
+pub fn big_drop(known: &[UsageWindow], new: &[UsageWindow]) -> bool {
+    steps(known, new).any(|d| d <= -BIG_STEP)
+}
+
+/// 一口氣變多：用了重置券之後，閒置分頁會把用券前的高數字寫回來
+pub fn big_rise(known: &[UsageWindow], new: &[UsageWindow]) -> bool {
+    steps(known, new).any(|d| d >= BIG_STEP)
+}
+
 /// 官方查詢的數字照收，只做兩件事：同一個窗口的重置時間沿用舊的（避免差幾秒被當成新窗口）；
 /// keep_scoped＝官方這次沒給單一模型清單，沿用上次的
 pub fn steady(known: &[UsageWindow], new: &mut Vec<UsageWindow>, keep_scoped: bool, now: i64) {

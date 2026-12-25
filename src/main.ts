@@ -236,7 +236,7 @@ bindMainEvents({
     showUsed = !showUsed;
     save("showUsed", showUsed);
   },
-  setSnapshot: (s) => { snapshot = s; },
+  setSnapshot,
   render,
   openSettings,
 });
@@ -315,7 +315,8 @@ bindReportEvents(
 bindFeatureEvents(ext, {
   getView: () => view,
   render,
-  setSnapshot: (s) => { snapshot = s; },
+  setSnapshot,
+  claudeSettled: () => (claudeBusy() ? new Promise((done) => claudeWaiters.push(done)) : Promise.resolve()),
   openModelReport,
 });
 
@@ -340,7 +341,16 @@ async function syncSettings() {
   render();
 }
 
-listen<Snapshot>("snapshot", (e) => { snapshot = e.payload; if (view === "main") render(); });
+// 三家各自送來，先後可能顛倒：只收序號比較新的
+function setSnapshot(s: Snapshot) {
+  if ((s.rev ?? 0) < (snapshot.rev ?? 0)) return;
+  snapshot = s;
+  if (!claudeBusy()) claudeWaiters.splice(0).forEach((done) => done());
+}
+const claudeWaiters: (() => void)[] = [];
+const claudeBusy = () => snapshot.providers.some((p) => p.id === "claude" && p.refreshing);
+
+listen<Snapshot>("snapshot", (e) => { setSnapshot(e.payload); if (view === "main") render(); });
 listen("settings-changed", () => { void syncSettings(); });
 listen<boolean>("reports-changed", (e) => { reportUnread = e.payload; applyDots(); if (view === "settings") renderSettings(); });
 invoke<boolean>("report_unread").then((u) => { reportUnread = u; applyDots(); }).catch(() => {});
@@ -350,7 +360,7 @@ listen<ModelWatchState>("model-watch", (e) => { ext.modelWatch = e.payload; if (
 listen("open-model-report", () => { void openModelReport(); });
 void getModelWatch().then((mw) => { if (mw) { ext.modelWatch = mw; if (view === "main" || view === "settings") render(); } });
 void getClaudeStatusline().then((cs) => { if (cs) { ext.claudeStatus = cs; if (view === "settings") render(); } });
-invoke<Snapshot>("get_snapshot").then((s) => { snapshot = s; render(); }).catch(() => render());
+invoke<Snapshot>("get_snapshot").then((s) => { setSnapshot(s); render(); }).catch(() => render());
 void syncSettings().then(async () => {
   // 測試用：AITOKEN_START_VIEW=settings 直接進設定頁
   await panel.start(); // 只放回回報草稿，頁面一律從主畫面開始

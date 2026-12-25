@@ -17,6 +17,8 @@ export function bindFeatureEvents(ext: FeatureState, deps: {
   getView: () => ViewName;
   render: () => void;
   setSnapshot: (s: Snapshot) => void;
+  /** Claude 這次查完才完成 */
+  claudeSettled: () => Promise<void>;
   openModelReport: () => Promise<void>;
 }) {
   const onPage = (...v: ViewName[]) => v.includes(deps.getView());
@@ -30,7 +32,8 @@ export function bindFeatureEvents(ext: FeatureState, deps: {
       .then((cs) => {
         if ("error" in cs) { ext.csFailed = { id, error: cs.error }; return; }
         ext.claudeStatus = cs;
-        return invoke<Snapshot>("refresh").then((s) => { deps.setSnapshot(s); }).catch(() => {});
+        // 後端裝好就會自己重查 Claude；等它查完卡片換掉，按鈕才離開「安裝中」
+        return invoke<Snapshot>("get_snapshot").then((s) => { deps.setSnapshot(s); return deps.claudeSettled(); }).catch(() => {});
       })
       .finally(() => {
         ext.csInstalling = null;

@@ -80,6 +80,8 @@ pub struct Provider {
     pub account_full: Option<String>,
     /// 換出去的 Claude 帳號（離線卡片）：不發通知、不進圓環
     pub offline: bool,
+    /// 這個帳號正在查詢中
+    pub refreshing: bool,
     pub windows: Vec<UsageWindow>,
 }
 
@@ -98,6 +100,7 @@ impl Provider {
             account_masked: None,
             account_full: None,
             offline: false,
+            refreshing: false,
             windows: vec![],
         }
     }
@@ -117,6 +120,8 @@ impl Provider {
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Snapshot {
+    /// 每次變動加一；面板只收比較大的，晚到的舊資料不會蓋掉新的
+    pub rev: u64,
     pub updated_at: Option<i64>,
     pub refreshing: bool,
     pub providers: Vec<Provider>,
