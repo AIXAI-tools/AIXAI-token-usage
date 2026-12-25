@@ -24,6 +24,7 @@ import {
   renderReports as renderReportsView,
   type ReportForm,
 } from "./views/report";
+import { getAgyStatusline } from "./views/agyStatus";
 import { getClaudeStatusline, getTerminalLine } from "./views/claudeStatus";
 import { dismissModelChange, getModelWatch, reportModelChange, type ModelWatchState } from "./views/modelWatch";
 import { bindFeatureEvents, type FeatureState } from "./featureEvents";
@@ -60,7 +61,7 @@ let newReplyIds = new Set<string>();
 let repChecking = false;
 let mwReportPending = false;
 // Claude 狀態列、新模型偵測的狀態（事件在 featureEvents.ts）
-const ext: FeatureState = { claudeStatus: null, csInstalling: null, csFailed: null, modelWatch: null, mwChecking: false, term: null };
+const ext: FeatureState = { claudeStatus: null, csInstalling: null, csFailed: null, modelWatch: null, mwChecking: false, term: null, agyStatus: { state: null, busy: false, error: null } };
 let gcreditsView: GCreditsView | null = null;
 let colabView: ColabView | null = null;
 let flowCredits: FlowCredits | null = null;
@@ -142,11 +143,16 @@ async function openReports() {
   for (const r of reports) if (r.replies.some((p) => p.unread)) void invoke("report_mark_seen", { id: r.id }).catch(() => {});
 }
 
-function renderSettings() {
+function settingsState() {
   const claudeSources = Object.fromEntries(
     snapshot.providers.filter((p) => p.id === "claude").map((p) => [p.key, { source: p.source, as_of: p.as_of }]),
   );
-  renderSettingsView({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, claudeSources, gcredits: gcreditsView, gcUi, cloudManus: cloudView.manus, cloudUi });
+  const agyLiveAt = snapshot.providers.find((p) => p.id === "antigravity" && p.source === "live")?.as_of ?? null;
+  return { settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, claudeSources, agyLiveAt, gcredits: gcreditsView, gcUi, cloudManus: cloudView.manus, cloudUi };
+}
+
+function renderSettings() {
+  renderSettingsView(settingsState());
 }
 
 async function loadHint() {
@@ -160,6 +166,7 @@ async function openSettings() {
     loadHint(),
     getClaudeStatusline().then((cs) => { if (cs) ext.claudeStatus = cs; }),
     getTerminalLine().then((tl) => { if (tl) ext.term = tl; }),
+    getAgyStatusline().then((s) => { ext.agyStatus = { state: s, busy: false, error: null }; }),
     fetchGCreditsView().then((v) => { if (v) gcreditsView = v; }),
     refreshCloud(),
   ]);
@@ -242,7 +249,7 @@ bindMainEvents({
 });
 
 bindSettingsEvents(
-  () => ({ settings, upd, reportUnread: reportUnread || hasDraft(rep), addPlatform, addHint, detectMsg, ...ext, gcredits: gcreditsView, gcUi, cloudManus: cloudView.manus, cloudUi }),
+  settingsState,
   {
     setSettings: (s) => { settings = s; },
     setAddPlatform: (p) => { addPlatform = p; },

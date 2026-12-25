@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, type Snapshot, type ViewName } from "./util";
 import { installClaudeStatusline, setClaudeStatuslineShow, setTerminalLine, type ClaudeStatuslineState, type TermState } from "./views/claudeStatus";
+import { setAgyStatusline, type AgyUi } from "./views/agyStatus";
 import { checkModelsNow, dismissModelChange, setModelWatch, type ModelWatchState } from "./views/modelWatch";
 
 // Claude 狀態列一鍵設定、新模型偵測：主畫面卡片與設定頁上的按鈕與開關
@@ -11,6 +12,7 @@ export type FeatureState = {
   modelWatch: ModelWatchState | null;
   mwChecking: boolean;
   term: TermState | null;
+  agyStatus: AgyUi;
 };
 
 export function bindFeatureEvents(ext: FeatureState, deps: {
@@ -92,6 +94,15 @@ export function bindFeatureEvents(ext: FeatureState, deps: {
     const el = e.target as HTMLInputElement;
     if (el.id === "cs-show") {
       void setClaudeStatuslineShow(el.checked).then((cs) => { if (cs) { ext.claudeStatus = cs; if (onPage("settings")) deps.render(); } });
+    } else if (el.id === "as-on") {
+      if (ext.agyStatus.busy) return;
+      ext.agyStatus = { ...ext.agyStatus, busy: true, error: null };
+      deps.render();
+      void setAgyStatusline(el.checked).then((r) => {
+        // 失敗時沿用原本的狀態，開關會跳回去
+        ext.agyStatus = "error" in r ? { ...ext.agyStatus, busy: false, error: r.error } : { state: r, busy: false, error: null };
+        if (onPage("settings")) deps.render();
+      });
     } else if (ext.term && (el.dataset.term || el.dataset.termGroup)) {
       const cfg = { ...ext.term.cfg, agy_off: [...ext.term.cfg.agy_off] };
       const k = el.dataset.term as "claude" | "codex" | "agy" | undefined;

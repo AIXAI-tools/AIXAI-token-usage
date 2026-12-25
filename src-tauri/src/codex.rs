@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 /// 只准呼叫這些方法。協定裡另有 logout、消耗重置額度等會改變狀態的方法，一律禁止。
 const ALLOWED_METHODS: &[&str] = &["initialize", "initialized", "account/read", "account/rateLimits/read", "model/list"];
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// 用專用資料夾時，正常 0.2 秒就啟動好；超過這個時間代表它在重讀對話紀錄，要立刻停掉
-const STORE_START: Duration = Duration::from_secs(5);
+/// 啟動最多等多久。平常 0.5 秒；codex.exe 有 400 MB，不在記憶體裡時實測要 24 秒（只讀 1 MB）
+const START: Duration = Duration::from_secs(30);
+/// 用專用資料夾啟動正常只讀 1 MB；超過這個量代表它在重讀對話紀錄（可能好幾 GB），要立刻停掉
+const STORE_READ_MAX: u64 = 20_000_000;
 
 /// 唯讀模型清單；所有頁面共用既有 RPC 的總逾時與程序清理。
 pub fn list_models(dir: Option<&Path>) -> Result<Vec<crate::models::ModelEntry>, Reason> {
@@ -107,29 +109,50 @@ struct Rpc {
     /// 先到、但還沒輪到處理的回應
     early: HashMap<u64, Value>,
     deadline: Instant,
+    /// 等回應時，程式讀取超過這個量就放棄（只在用專用資料夾啟動時設定）
+    read_max: Option<u64>,
 }
 
 /// 啟動 app-server 並完成 initialize。先用專用資料夾（省讀取），不行就照 Codex 預設再開一次
 fn connect(exe: &Path, dir: Option<&Path>) -> Result<Rpc, Reason> {
     let base = crate::config::local_dir();
     // 暖身時關掉外掛：家目錄是空的，Codex 會在背景用 git 下載外掛清單，它結束後 git 還會多跑約 10 秒
-    let warm_up = |home: &Path, db: &Path| Rpc::open(exe, &["-c", "features.plugins=false"], Some(home), Some(db), STORE_START).map(Rpc::close).is_ok();
-    if let Some(mut store) = base.and_then(|b| Store::open(&b, exe, dir, warm_up)) {
-        let rpc = Rpc::open(exe, &[], dir, Some(&store.sqlite_home()), STORE_START);
-        store.report(rpc.is_ok());
-        match rpc {
-            Ok(rpc) => return Ok(rpc),
-            Err(e) => crate::applog::log(&format!("codex store start failed ({}); use codex defaults", e.key)),
+    let warm_up = |home: &Path, db: &Path| Rpc::open(exe, &["-c", "features.plugins=false"], Some(home), Some(db), START).map(Rpc::close).is_ok();
+    let Some(mut store) = base.and_then(|b| Store::open(&b, exe, dir, warm_up)) else {
+        return Rpc::open(exe, &[], dir, None, START);
+    };
+    let started = Instant::now();
+    match Rpc::open(exe, &[], dir, Some(&store.sqlite_home()), START) {
+        Ok(rpc) => {
+            store.report(true);
+            // 慢但有成功：留一筆紀錄，之後查得到
+            if started.elapsed() > Duration::from_secs(5) {
+                crate::applog::log(&format!("codex slow start ms={}", started.elapsed().as_millis()));
+            }
+            Ok(rpc)
+        }
+        Err(e) => {
+            crate::applog::log(&format!("codex store start failed ({}); use codex defaults", e.key));
+            let rpc = Rpc::open(exe, &[], dir, None, START);
+            // 預設方式也開不了＝電腦忙或 Codex 本身的問題，不算專用資料夾的失敗
+            if rpc.is_ok() {
+                store.report(false);
+            }
+            rpc
         }
     }
-    Rpc::open(exe, &[], dir, None, TIMEOUT)
 }
 
 impl Rpc {
     fn open(exe: &Path, extra: &[&str], codex_home: Option<&Path>, sqlite_home: Option<&Path>, limit: Duration) -> Result<Self, Reason> {
         let mut rpc = Self::start(exe, extra, codex_home, sqlite_home)?;
+        rpc.deadline = Instant::now() + limit;
+        rpc.read_max = sqlite_home.map(|_| STORE_READ_MAX);
         rpc.send(Some(1), "initialize", json!({ "clientInfo": { "name": "aixai-token-usage", "version": env!("CARGO_PKG_VERSION") } }))?;
         rpc.wait(1, limit)?;
+        // 啟動花掉的時間不佔查詢的期限
+        rpc.read_max = None;
+        rpc.deadline = Instant::now() + TIMEOUT;
         rpc.send(None, "initialized", Value::Null)?;
         Ok(rpc)
     }
@@ -161,7 +184,7 @@ impl Rpc {
                 }
             }
         });
-        Ok(Self { child, stdin: Some(stdin), rx, early: HashMap::new(), deadline: Instant::now() + TIMEOUT })
+        Ok(Self { child, stdin: Some(stdin), rx, early: HashMap::new(), deadline: Instant::now() + TIMEOUT, read_max: None })
     }
 
     fn send(&mut self, id: Option<u64>, method: &str, params: Value) -> Result<(), Reason> {
@@ -185,14 +208,24 @@ impl Rpc {
     fn wait(&mut self, id: u64, limit: Duration) -> Result<Value, Reason> {
         let until = self.deadline.min(Instant::now() + limit);
         while !self.early.contains_key(&id) {
-            match self.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            let left = until.saturating_duration_since(Instant::now());
+            // 要看讀取量時每 0.2 秒醒來一次，否則一路等到期限
+            let step = if self.read_max.is_some() { left.min(Duration::from_millis(200)) } else { left };
+            match self.rx.recv_timeout(step) {
                 // 沒有 id 的是通知，略過
                 Ok(v) => {
                     if let Some(got) = v.get("id").and_then(Value::as_u64) {
                         self.early.insert(got, v);
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => return Err(Reason::new("timeout")),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.read_max.is_some_and(|max| read_bytes(&self.child) > max) {
+                        return Err(Reason::new("rereading"));
+                    }
+                    if Instant::now() >= until {
+                        return Err(Reason::new("timeout"));
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Reason::error("codex app-server exited")),
             }
         }
@@ -211,6 +244,20 @@ impl Rpc {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// 程式到目前為止讀了多少位元組（不含載入執行檔本身）；查不到回 0
+#[cfg(windows)]
+fn read_bytes(child: &Child) -> u64 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+    let mut c: IO_COUNTERS = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetProcessIoCounters(child.as_raw_handle() as _, &mut c) };
+    if ok == 0 { 0 } else { c.ReadTransferCount }
+}
+#[cfg(not(windows))]
+fn read_bytes(_: &Child) -> u64 {
+    0
 }
 
 impl Drop for Rpc {
@@ -432,6 +479,38 @@ mod tests {
         assert!(Rpc::open(&exe, &[], None, Some(Path::new("C:/db")), Duration::from_millis(1500)).is_err());
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert_eq!(std::fs::read_to_string(exe.with_file_name("calls.txt")).unwrap().trim(), "[C:/db]");
+    }
+
+    /// 還沒回應但讀很多＝在重讀對話紀錄：不等到期限就停；沒用專用資料夾時不看讀取量
+    #[cfg(windows)]
+    #[test]
+    fn heavy_reading_is_cut_off_early() {
+        let exe = fake("heavy", &[json!({"method":"note"})]);
+        let big = exe.with_file_name("big.bin");
+        std::fs::write(&big, vec![b'x'; 30_000_000]).unwrap();
+        // cmd 的 type 由 cmd 自己讀檔，讀取量算在這個程式上
+        std::fs::write(&exe, "@echo off\r\ntype \"%~dp0big.bin\" >nul\r\nset /p x=\r\nset /p x=\r\nset /p x=\r\n").unwrap();
+        let t = Instant::now();
+        let err = Rpc::open(&exe, &[], None, Some(Path::new("C:/db")), Duration::from_secs(20)).err().unwrap();
+        assert_eq!(err.key, "rereading");
+        assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+        let err = Rpc::open(&exe, &[], None, None, Duration::from_secs(2)).err().unwrap();
+        assert_eq!(err.key, "timeout");
+    }
+
+    /// 啟動慢但沒有多讀：等它，不要砍掉重開
+    #[cfg(windows)]
+    #[test]
+    fn slow_start_without_reading_is_waited_for() {
+        let exe = fake("cold", &[json!({"id":1,"result":{}})]);
+        let calls = exe.with_file_name("calls.txt");
+        std::fs::write(&exe, "@echo off\r\necho x>>\"%~dp0calls.txt\"\r\nping -n 3 127.0.0.1 >nul\r\ntype \"%~dp0out.txt\"\r\nset /p x=\r\nset /p x=\r\nset /p x=\r\n").unwrap();
+        let t = Instant::now();
+        let rpc = Rpc::open(&exe, &[], None, Some(Path::new("C:/db")), START).unwrap();
+        assert!(t.elapsed() > Duration::from_secs(1));
+        // 啟動花的時間不能吃掉查詢的期限
+        assert!(rpc.deadline > Instant::now() + TIMEOUT - Duration::from_secs(1));
+        assert_eq!(std::fs::read_to_string(calls).unwrap().lines().count(), 1);
     }
 
     /// 實機檢查：真的查一次，印耗時與額度；不印 email（配合 AITOKEN_DATA_DIR 用隔離資料夾）

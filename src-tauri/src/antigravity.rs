@@ -1,5 +1,8 @@
 // Antigravity 額度：官方 `agy -p "/usage" --output-format json`（不啟動對話、不耗額度）。
 // 安全：每次回應都檢查 usage.total_tokens 與 num_turns 必須是 0，否則視為異常並停止查詢。
+use crate::agy_acp;
+use crate::agy_home::{private_home, tidy_soon};
+use crate::applog;
 use crate::claude::parse_iso;
 use crate::config::home_dir;
 use crate::model::{Reason, UsageWindow, WindowLabel};
@@ -7,9 +10,9 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// 發現異常（花了 token 或進了對話）後，本次執行不再查詢
@@ -71,7 +74,95 @@ pub fn list_models() -> Result<Vec<crate::models::ModelEntry>, Reason> {
 
 pub fn fetch() -> AgyResult {
     let email = active_email();
-    AgyResult { email, windows: fetch_windows() }
+    if let Some(windows) = quick(&email) {
+        return AgyResult { email, windows: Ok(windows) };
+    }
+    let windows = fetch_windows();
+    // 查詢途中換了帳號，這份就不能當成之後比對的依據
+    if let Some(w) = windows.as_ref().ok().filter(|_| active_email() == email) {
+        *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Known { email: email.clone(), at: Instant::now(), windows: w.clone() });
+    }
+    AgyResult { email, windows }
+}
+
+// ---------- 常駐查詢（只在有人用 agy 時開，TASK-048） ----------
+
+/// 常駐查詢只有整數百分比，每隔這麼久還是要完整查一次。比定時更新的 5 分鐘短，所以定時那次一定是完整的
+const FULL_EVERY: Duration = Duration::from_secs(4 * 60);
+/// 連續失敗幾次就不再用，等下次啟動
+const MAX_FAILS: u32 = 3;
+static WARM: AtomicBool = AtomicBool::new(false);
+static FAILS: AtomicU32 = AtomicU32::new(0);
+static SESSION: Mutex<Option<agy_acp::Session>> = Mutex::new(None);
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+/// 上一次完整查詢的結果（之後用常駐查詢更新）
+struct Known {
+    email: Option<String>,
+    at: Instant,
+    windows: Vec<UsageWindow>,
+}
+
+/// 有人在用 agy → true；停了一陣子 → false，關掉常駐程序
+pub fn keep_warm(on: bool) {
+    WARM.store(on, Ordering::SeqCst);
+    if !on && SESSION.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
+        applog::log("agy session closed");
+    }
+}
+
+/// 兩次查詢至少隔多久。常駐查詢不能用時每次都要重開官方程式，問少一點
+pub fn ask_gap() -> Duration {
+    Duration::from_secs(if FAILS.load(Ordering::SeqCst) < MAX_FAILS { 20 } else { 60 })
+}
+
+/// 用常駐查詢更新上一次的數字。回 None＝這次要完整查
+fn quick(email: &Option<String>) -> Option<Vec<UsageWindow>> {
+    let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    // 常駐程序記著開啟當時的登入：換了帳號就要重開
+    if known.as_ref().is_some_and(|k| k.email != *email) {
+        *known = None;
+        *session = None;
+    }
+    let k = known.as_mut()?;
+    let usable = WARM.load(Ordering::SeqCst) && !STOPPED.load(Ordering::SeqCst) && FAILS.load(Ordering::SeqCst) < MAX_FAILS;
+    if !usable || k.at.elapsed() >= FULL_EVERY || std::env::var_os("AITOKEN_OFFLINE").is_some() {
+        return None;
+    }
+    let result = ask(&mut session).and_then(|text| {
+        let lines = agy_acp::parse(&text)?;
+        agy_acp::refine(&k.windows, &lines, crate::model::now_epoch()).map_err(Reason::error)
+    });
+    match result {
+        Ok(windows) => {
+            FAILS.store(0, Ordering::SeqCst);
+            k.windows = windows.clone();
+            Some(windows)
+        }
+        Err(e) => {
+            *session = None;
+            // 花了 token 或看不懂回答：馬上停用，不再試
+            let fails = if e.key == "agy_abnormal" { MAX_FAILS } else { FAILS.load(Ordering::SeqCst) + 1 };
+            FAILS.store(fails, Ordering::SeqCst);
+            applog::log(&format!("agy session failed ({}: {}){}", e.key, e.detail.as_deref().unwrap_or("-"), if fails >= MAX_FAILS { "; off until restart" } else { "" }));
+            None
+        }
+    }
+}
+
+fn ask(session: &mut Option<agy_acp::Session>) -> Result<String, Reason> {
+    if session.is_none() {
+        let exe = find_agy().ok_or_else(|| Reason::new("agy_not_found"))?;
+        *session = Some(agy_acp::Session::open(&exe, &private_home()?)?);
+        applog::log("agy session opened");
+    }
+    session.as_mut().ok_or_else(|| Reason::new("no_data"))?.usage()
+}
+
+/// agy 工作時會一直寫的對話紀錄放在這裡（只看檔案有沒有變，不讀內容）。視窗和背景派工都會寫
+pub fn activity_dir() -> Option<PathBuf> {
+    Some(home_dir()?.join(".gemini").join("antigravity-cli").join("brain"))
 }
 
 /// 目前登入的帳號：只讀 ~/.gemini/google_accounts.json 的 active
@@ -109,31 +200,13 @@ fn fetch_windows() -> Result<Vec<UsageWindow>, Reason> {
     }
     let exe = find_agy().ok_or_else(|| Reason::new("agy_not_found"))?;
     let out = run_usage(&exe)?;
+    tidy_soon();
     let v: Value = serde_json::from_str(&out).map_err(|_| Reason::new("no_data"))?;
     let r = parse_usage(&v);
     if matches!(&r, Err(e) if e.key == "agy_abnormal") {
         STOPPED.store(true, Ordering::SeqCst);
     }
     r
-}
-
-/// 本程式專用的 agy 家目錄（%LOCALAPPDATA%\tools.aixai.token-usage\agy-home；測試時跟著 AITOKEN_DATA_DIR）。
-/// 每次呼叫都把 last_check.timestamp 的修改時間設成現在 → agy 走「15 分鐘內已檢查」路徑，不開更新程序。
-fn private_home() -> Result<PathBuf, Reason> {
-    let base = std::env::var_os("AITOKEN_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("tools.aixai.token-usage")))
-        .ok_or_else(|| Reason::error("no data dir"))?;
-    let home = base.join("agy-home");
-    touch_last_check(&home).map_err(|e| Reason::error(e.kind().to_string()))?;
-    Ok(home)
-}
-
-fn touch_last_check(home: &std::path::Path) -> std::io::Result<()> {
-    let dir = home.join(".gemini").join("antigravity-cli");
-    std::fs::create_dir_all(&dir)?;
-    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("last_check.timestamp"))?;
-    f.set_modified(std::time::SystemTime::now())
 }
 
 fn run_usage(exe: &PathBuf) -> Result<String, Reason> {
@@ -146,7 +219,8 @@ fn run_usage(exe: &PathBuf) -> Result<String, Reason> {
     // 做法：給 agy 本程式專用的家目錄，每次查詢前把那裡的「上次檢查時間」設成現在。
     // 登入在 Windows 金鑰圈，與家目錄無關；使用者自己的 ~/.gemini 完全不碰，自己用 agy 時照常更新。
     let home = private_home()?;
-    cmd.env("USERPROFILE", &home).env("HOME", &home);
+    // 固定在空的資料夾執行：在 git 專案裡啟動時，agy 會多跑好幾個 git
+    cmd.env("USERPROFILE", &home).env("HOME", &home).current_dir(&home);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -212,7 +286,7 @@ pub fn parse_usage(v: &Value) -> Result<Vec<UsageWindow>, Reason> {
 }
 
 /// "Gemini Models" → "Gemini"；"Claude and GPT models" → "Claude and GPT"；其他原樣
-fn clean_group_name(name: &str) -> String {
+pub(crate) fn clean_group_name(name: &str) -> String {
     let n = name.trim();
     for suffix in [" models", " Models"] {
         if let Some(s) = n.strip_suffix(suffix) {
@@ -258,18 +332,6 @@ fn group_models(group_name: &str, desc: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn touch_last_check_sets_recent_mtime() {
-        let home = std::env::temp_dir().join(format!("aitoken-test-agyhome-{}", std::process::id()));
-        let f = home.join(".gemini").join("antigravity-cli").join("last_check.timestamp");
-        touch_last_check(&home).unwrap();
-        // 把時間改舊，再 touch 一次，必須回到「現在」
-        std::fs::OpenOptions::new().append(true).open(&f).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
-        touch_last_check(&home).unwrap();
-        let age = std::fs::metadata(&f).unwrap().modified().unwrap().elapsed().unwrap_or_default();
-        assert!(age < std::time::Duration::from_secs(60));
-        assert_eq!(std::fs::metadata(&f).unwrap().len(), 0); // 不寫內容
-    }
     use serde_json::json;
 
     fn sample() -> Value {

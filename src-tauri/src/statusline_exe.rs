@@ -49,7 +49,7 @@ fn works(exe: &Path) -> bool {
 
 /// Git Bash 和 PowerShell 都能直接執行的寫法：不加引號、用斜線。
 /// 路徑有空格等特殊字元時改用 8.3 短檔名；還是不行就回 None（繼續用腳本）
-fn shell_path(app_dir: &Path) -> Option<String> {
+pub fn shell_path(app_dir: &Path) -> Option<String> {
     let safe = |p: String| {
         let p = p.replace('\\', "/");
         p.chars().all(|c| c.is_alphanumeric() || ":/._-~".contains(c)).then(|| format!("{p}/{NAME}"))

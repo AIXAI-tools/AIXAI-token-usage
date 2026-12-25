@@ -63,7 +63,7 @@ fn save_config(app_dir: &Path, config: &ScriptConfig) -> Result<(), String> {
 }
 
 // 同秒重新設定仍保留每份備份，絕不覆寫前次備份。
-fn backup(dir: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn backup(dir: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut time = chrono::DateTime::<chrono::Utc>::from_timestamp(crate::model::now_epoch(), 0).ok_or("io")?;
     loop {
         let path = dir.join(format!("settings.json.aitoken-bak-{}", time.format("%Y%m%d%H%M%S")));

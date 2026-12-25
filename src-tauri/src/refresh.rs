@@ -16,15 +16,20 @@ pub(crate) const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// 定時與手動更新：三家同時開始，馬上返回；正在查的那家等它查完就好，不多查一次
 pub(crate) fn refresh_all(app: &AppHandle) {
-    request(app, &PLATFORMS, false);
+    request(app, &PLATFORMS, false, true);
 }
 
 /// 設定變動後重查指定的家；那一家正在查的話，查完再查一次（正在跑的那次用的是舊設定）
 pub(crate) fn refresh_soon(app: &AppHandle, families: &[&'static str]) {
-    request(app, families, true);
+    request(app, families, true, true);
 }
 
-fn request(app: &AppHandle, families: &[&'static str], again: bool) {
+/// 使用中每 20 秒一次的背景更新：面板不顯示「更新中」，免得一直閃
+pub(crate) fn refresh_quietly(app: &AppHandle, family: &'static str) {
+    request(app, &[family], true, false);
+}
+
+fn request(app: &AppHandle, families: &[&'static str], again: bool, show: bool) {
     let state = app.state::<AppState>();
     let start: Vec<&'static str> = {
         let mut gate = state.gate.lock().unwrap();
@@ -33,8 +38,10 @@ fn request(app: &AppHandle, families: &[&'static str], again: bool) {
     if start.is_empty() {
         return;
     }
-    hub::touch(&state);
-    emit_panel(app); // 先讓面板顯示「更新中」
+    if show {
+        hub::touch(&state);
+        emit_panel(app); // 先讓面板顯示「更新中」
+    }
     for family in start {
         let app = app.clone();
         std::thread::spawn(move || {

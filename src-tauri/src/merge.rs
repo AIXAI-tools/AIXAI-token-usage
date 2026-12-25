@@ -50,6 +50,14 @@ fn expire(w: &UsageWindow, now: i64) -> UsageWindow {
 
 /// 新資料是不是這個帳號的
 fn is_owner(provider: &str, known: &Known, others: &[i64], new: &[UsageWindow], now: i64) -> Result<bool, &'static str> {
+    if provider == "antigravity" {
+        // 每一組各有自己的每週窗口：用過、還沒到期的，重置時間就該一樣
+        let differs = |n: &UsageWindow| {
+            let old = known.windows.iter().find(|o| same_window(o, n));
+            old.is_some_and(|o| o.used_percent >= 0.5 && o.resets_at.is_some_and(|a| a > now && !n.resets_at.is_some_and(|b| same_reset(a, b))))
+        };
+        return if new.iter().any(|n| n.label.kind == "weekly" && differs(n)) { Err("different weekly window") } else { Ok(true) };
+    }
     let Some(mine) = week_reset(known.windows) else { return Ok(true) };
     let Some(theirs) = week_reset(new) else {
         // 沒有每週窗口可以核對，改看 5 小時窗口是不是同一個
@@ -200,6 +208,24 @@ mod tests {
         // 第一次看到的帳號：數字和別的已知帳號同一個重置時段 → 不收；沒見過的時段 → 收
         assert!(indirect("claude", None, &[IST], &[week(69.0, IST)], NOW).is_err());
         assert!(indirect("claude", None, &[IST], &[week(69.0, RUBY)], NOW).is_ok());
+    }
+
+    #[test]
+    fn agy_groups_are_checked_one_by_one() {
+        let w = |group: &str, base: UsageWindow| UsageWindow { group: Some(group.into()), ..base };
+        let known = [w("Gemini", five(10.0, NOW + HOUR)), w("Gemini", week(12.0, IST)), w("Claude and GPT", week(50.0, RUBY))];
+        let go = |new: &[UsageWindow], now: i64| indirect("antigravity", Some(Known { windows: &known, at: NOW - 60 }), &[], new, now);
+        let new = [w("Gemini", five(11.5, NOW + HOUR + 20)), w("Gemini", week(12.4, IST)), w("Claude and GPT", week(51.0, RUBY))];
+        assert_eq!(used(&go(&new, NOW).unwrap()), [11.5, 12.4, 51.0]);
+        // 只要有一組的每週重置對不上，就可能是別的帳號：全部不收，去問官方
+        let other = [w("Gemini", week(12.4, IST)), w("Claude and GPT", week(51.0, AIXA))];
+        assert!(go(&other, NOW).is_err());
+        assert!(worth_asking("antigravity", &Known { windows: &known, at: NOW }, &[], &other, NOW));
+        // 那一組的舊窗口已經到期，新的重置時間是正常的；沒帶到的 5 小時窗口沿用
+        assert_eq!(go(&other, RUBY + 60).unwrap().len(), 3);
+        // 閒置視窗的舊數字不收，也不用問
+        let idle = [w("Gemini", week(9.0, IST))];
+        assert!(go(&idle, NOW).is_err() && !worth_asking("antigravity", &Known { windows: &known, at: NOW }, &[], &idle, NOW));
     }
 
     #[test]

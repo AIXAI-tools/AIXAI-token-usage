@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, closeBtn, esc, hhmm, t, type OfflineDto, type Settings, type UpdateState } from "../util";
 import { settingsSectionHtml as claudeStatusSectionHtml, type ClaudeSources, type ClaudeStatuslineState, type TermState } from "./claudeStatus";
+import { agySectionHtml, type AgyUi } from "./agyStatus";
 import { settingsSectionHtml, type ModelWatchState } from "./modelWatch";
 import {
   connectGCredits,
@@ -28,6 +29,8 @@ export type SettingsState = {
   csInstalling?: string | null;
   csFailed?: { id: string; error: string } | null;
   claudeSources?: ClaudeSources;
+  agyStatus?: AgyUi;
+  agyLiveAt?: number | null;
   gcredits?: GCreditsView | null;
   gcUi?: GCreditsUiState;
   cloudManus?: ManusAccount[];
@@ -90,6 +93,7 @@ export function settingsHtml(s: Settings, st: SettingsState): string {
       ${st.detectMsg ? `<div class="msg">${esc(st.detectMsg)}</div>` : ""}
     </section>
     ${claudeStatusSectionHtml(st.claudeStatus ?? null, accountNames, st.csInstalling ?? null, st.csFailed ?? null, st.term ?? null, st.claudeSources ?? {})}
+    ${st.agyStatus ? agySectionHtml(st.agyStatus, s.accounts.some((a) => a.platform === "antigravity"), st.agyLiveAt ?? null) : ""}
     ${gcreditsSettingsHtml(st.gcredits, st.gcUi ?? { connecting: false, syncing: false, error: null })}
     ${cloudSettingsHtml(st.cloudManus ?? [], st.cloudUi ?? { adding: false, saving: false, label: "", error: null })}
     <section class="sec">

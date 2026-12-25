@@ -16,7 +16,7 @@ A Windows tray app that shows how much of your Codex / Claude / Antigravity plan
 |---|---|---|
 | Codex | 官方 `codex app-server` 的 `account/rateLimits/read`；兩次查詢之間讀本機對話紀錄檔尾的額度數字，即時跟上 | 用 `CODEX_HOME` 分資料夾（`~/.codex-2`…） |
 | Claude（含 Claude Code） | 每 5 分鐘透過官方 Claude Code 查詢用量（不耗 token）；兩次查詢之間用官方狀態列（[statusLine](https://code.claude.com/docs/en/statusline)）的 `rate_limits` 即時跟上 | 用 `CLAUDE_CONFIG_DIR` 分資料夾（`~/.claude-2`…）；用 `/login` 換帳號時，舊帳號保留成「離線」卡片 |
-| Antigravity | 官方 `agy -p "/usage" --output-format json`（不耗額度） | agy 一個 Windows 使用者只能登入一個帳號；切換後舊帳號以快取顯示 |
+| Antigravity | 官方 `agy -p "/usage" --output-format json`（不耗額度）；有人在用 agy 時改用官方 `agy acp` 每 20 秒問一次，停 3 分鐘就關；設定頁可打開「agy 視窗狀態列」（預設關），視窗裡約 1 秒跟上 | agy 一個 Windows 使用者只能登入一個帳號；切換後舊帳號以快取顯示 |
 
 查詢失敗時顯示最後一次成功的快取與「最後查到 hh:mm」。
 
@@ -31,7 +31,8 @@ Claude 第一次使用：在 Claude 卡片按「一鍵設定」，會在 Claude 
 - 回報（隱私）：只有你按下「直接送出」才會送；送出前可預覽完整內容，診斷附件（版本與系統、各平台查詢狀態、面板截圖、紀錄檔）每項都能取消勾選，狀態與紀錄已遮蔽、不含 token。回報會寄給開發者，並保存在開發者的 Google 帳號（不公開）。本機只在 `%LOCALAPPDATA%\tools.aixai.token-usage\reports.json` 記下回報編號、標題、日期與收到的回覆。面板截圖只擷取本程式自己的視窗，不會擷取你的螢幕
 - 查回覆：只有勾了「接收開發者的回覆」的回報才會查，啟動後 2 分鐘與每 6 小時一次，只送回報編號（隨機碼）、最多查 90 天；沒有新回覆時不會有任何提示，有新回覆只亮小紅點
 - Claude：本程式不讀 `.credentials.json`、不碰任何 token、不連 Anthropic 的 API；額度來自官方 Claude Code 程式的用量查詢，以及狀態列寫在 `%APPDATA%\tools.aixai.token-usage\claude-status\` 的百分比與重置時間
-- 本機對話紀錄：為了即時額度，會讀 `~/.codex/sessions` 對話檔的最後一段（最多 1 MB），只取額度數字；「模型用量統計」（預設開啟，可在設定頁關閉）會讀 `~/.claude/projects`，只取模型名稱與 token 數。對話內容不保存、不外傳
+- 本機對話紀錄：為了即時額度，會讀 `~/.codex/sessions` 對話檔的最後一段（最多 1 MB），只取額度數字；「模型用量統計」（預設開啟，可在設定頁關閉）會讀 `~/.claude/projects`，只取模型名稱與 token 數；`~/.gemini/antigravity-cli/brain` 只看檔案有沒有變動（判斷有沒有人在用 agy），不讀內容。對話內容不保存、不外傳
+- agy 視窗狀態列（選用，預設關）：打開時在 `~/.gemini/antigravity-cli/settings.json` 加一段 `statusLine`（先備份），只把 email、額度百分比與重置時間存到 `%APPDATA%\tools.aixai.token-usage\agy-status\`；關掉就拿掉那一段，其他設定不動
 - Codex 的登入與連線完全交給 Codex 自己，本程式不讀 `auth.json` 內容（只檢查存在）
 - Codex 只呼叫唯讀方法（白名單），不會登出、不會消耗任何額度
 - 查詢不呼叫 AI 模型，不耗 token；沒有遙測

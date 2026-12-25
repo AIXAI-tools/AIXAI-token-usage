@@ -43,6 +43,18 @@ pub fn run(app: &Path, key: &str, dir: &Path, raw: &[u8], env: &Env, out: &mut d
     }
 }
 
+/// agy 視窗的狀態列（使用者在設定頁打開才會執行）：只存下額度，不多印東西；使用者原本的狀態列照樣執行
+pub fn run_agy(app: &Path, raw: &[u8], now: i64, out: &mut dyn Write) {
+    let data = parse(raw);
+    if data["email"].is_string() && data["quota"].as_object().is_some_and(|q| !q.is_empty()) {
+        let status = json!({ "v": 1, "captured_at": now, "email": data["email"], "quota": data["quota"] });
+        let _ = write_status(&app.join("agy-status"), "default", &status);
+    }
+    if let Some(prev) = read(&app.join("agy-statusline.json"))["prev"].as_str().filter(|p| !p.is_empty()) {
+        let _ = run_prev(prev, raw, out);
+    }
+}
+
 /// 讀不懂就當成空的
 fn parse(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).unwrap_or(Value::Null)
@@ -56,7 +68,6 @@ fn read(path: &Path) -> Value {
 
 fn save_status(app: &Path, key: &str, dir: &Path, limits: &Value, env: &Env) -> std::io::Result<()> {
     let folder = app.join("claude-status");
-    fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{key}.json"));
     let (email, src) = email(&account_file(dir, env), &read(&path));
     let mut status = json!({ "v": 1, "captured_at": env.now, "email": email, "src": src });
@@ -65,6 +76,12 @@ fn save_status(app: &Path, key: &str, dir: &Path, limits: &Value, env: &Env) -> 
             status[name] = limits[name].clone();
         }
     }
+    write_status(&folder, key, &status)
+}
+
+fn write_status(folder: &Path, key: &str, status: &Value) -> std::io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let path = folder.join(format!("{key}.json"));
     // 先寫暫存檔再改名，讀的人不會看到一半。檔名帶程序編號：同帳號的兩個分頁可能同時寫
     let tmp = folder.join(format!("{key}.json.{}.tmp", std::process::id()));
     fs::write(&tmp, status.to_string())?;

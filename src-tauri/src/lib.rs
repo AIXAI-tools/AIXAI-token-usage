@@ -1,3 +1,7 @@
+mod agy_acp;
+mod agy_home;
+mod agy_pulse;
+mod agy_statusline;
 mod alert;
 mod antigravity;
 mod applog;
@@ -80,6 +84,8 @@ pub fn run() {
             statusline::get_claude_statusline,
             statusline::install_claude_statusline,
             statusline::set_claude_statusline_show,
+            agy_statusline::get_agy_statusline,
+            agy_statusline::set_agy_statusline,
             terminal::get_terminal_line,
             terminal::set_terminal_line,
             commands::get_snapshot,
@@ -171,7 +177,10 @@ pub fn run() {
             }
             applog::log(&format!("start v{}", update::current_version()));
             // 狀態列改用小程式；要複製檔案和試跑，不擋啟動
-            std::thread::spawn(move || statusline::upgrade(&app_dir, &accounts));
+            std::thread::spawn(move || {
+                statusline::upgrade(&app_dir, &accounts);
+                agy_statusline::upgrade(&app_dir);
+            });
             // 上次更新留下的安裝檔暫存（新版啟動時安裝已結束）
             if let Some(d) = updater::update_dir() {
                 updater::clear_update_dir(&d);

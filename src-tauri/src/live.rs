@@ -1,13 +1,16 @@
 //! 即時來源（TASK-046C）：Claude 狀態檔、Codex 對話紀錄一變就更新，不用等 5 分鐘一次的官方查詢。
-//! 只有這一條執行緒在等；沒有正在寫的 Codex 對話時，沒事件就 10 分鐘才醒一次。
+//! agy 的紀錄裡沒有額度，只當成「有人在用」的訊號，有動靜就去問官方（TASK-048）。
+//! 只有這一條執行緒在等；沒有正在寫的 Codex 對話、也沒人用 agy 時，沒事件就 10 分鐘才醒一次。
+use crate::agy_pulse::{Pulse, Step};
+use crate::agy_statusline;
 use crate::codex_tail::Tails;
 use crate::fswatch::{self, FsEvent, Root};
 use crate::hub::{self, Verdict};
 use crate::model::{now_epoch, UsageWindow};
-use crate::refresh::{publish, refresh_soon};
+use crate::refresh::{publish, refresh_quietly, refresh_soon};
 use crate::state::AppState;
 use crate::tabstatus::{self, Tab};
-use crate::{applog, codex, snapshot, statusline};
+use crate::{antigravity, applog, codex, snapshot, statusline};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -17,6 +20,8 @@ use tauri::{AppHandle, Manager};
 const STATUS: &str = "claude-status";
 const SESSIONS: &str = "codex-sessions";
 const HISTORY: &str = "codex-history";
+const AGY: &str = "agy-activity";
+const AGY_STATUS: &str = agy_statusline::FOLDER;
 /// 保險：監看可能漏掉事件，也順便看設定裡的帳號有沒有增減
 const BACKSTOP: Duration = Duration::from_secs(10 * 60);
 /// Codex 開著檔不關，寫入時收不到事件，只能定時看長度
@@ -39,6 +44,7 @@ fn run(app: &AppHandle) {
     let state = app.state::<AppState>();
     let status_dir = state.config_path.with_file_name(STATUS);
     let _ = std::fs::create_dir_all(&status_dir);
+    let _ = std::fs::create_dir_all(status_dir.with_file_name(AGY_STATUS));
     let (tx, rx) = mpsc::channel();
     let mut homes = codex_homes(&state);
     let mut logs = codex_logs(&homes);
@@ -47,9 +53,12 @@ fn run(app: &AppHandle) {
     let mut checked = Instant::now();
     // 在 Codex 打字後，對話檔可能晚一點才變長：多看兩次
     let mut look_again = 0;
+    let mut pulse = Pulse::default();
     loop {
         let writing = look_again > 0 || logs.iter().any(|l| l.tails.is_active());
-        let mut events: Vec<FsEvent> = rx.recv_timeout(if writing { CODEX_POLL } else { BACKSTOP }).into_iter().collect();
+        let nap = if writing { CODEX_POLL } else { BACKSTOP };
+        let nap = pulse.wait(Instant::now()).map_or(nap, |w| w.min(nap));
+        let mut events: Vec<FsEvent> = rx.recv_timeout(nap).into_iter().collect();
         events.extend(rx.try_iter());
         let now = now_epoch();
         let backstop = checked.elapsed() >= BACKSTOP;
@@ -63,11 +72,24 @@ fn run(app: &AppHandle) {
                 watching = fswatch::start(roots(&status_dir, &homes), tx.clone());
             }
         }
+        // 只看真的有寫檔的事件：剛開始監看的 Rescan 不代表有人在用
+        if events.iter().any(|e| matches!(e, FsEvent::Changed { root: AGY, .. })) && agy_shown(&state) {
+            antigravity::keep_warm(true);
+            pulse.seen(Instant::now(), antigravity::ask_gap());
+        }
+        match pulse.step(Instant::now()) {
+            Step::Ask => refresh_quietly(app, "antigravity"),
+            Step::Stop => antigravity::keep_warm(false),
+            Step::Wait => {}
+        }
         let touched = |id: &str| backstop || events.iter().any(|e| matches!(e, FsEvent::Changed { root, .. } | FsEvent::Rescan { root } if *root == id));
 
         let mut found = Found::default();
         if touched(STATUS) {
             read_status(&state, &tabstatus::read_all(&status_dir), &mut doubts, now, &mut found);
+        }
+        if touched(AGY_STATUS) {
+            read_agy(&state, antigravity::active_email(), &mut doubts, now, &mut found);
         }
         let typed = touched(HISTORY);
         let rescan = typed || look_again > 0 || events.contains(&FsEvent::Rescan { root: SESSIONS });
@@ -104,12 +126,24 @@ fn codex_homes(state: &AppState) -> Vec<(String, PathBuf)> {
     cfg.accounts.iter().filter(|a| a.provider == "codex").filter_map(|a| Some((a.id.clone(), codex::home(snapshot::cfg_dir(a).as_deref())?))).collect()
 }
 
+/// 有沒有顯示 agy 的帳號；全部隱藏就不用問
+fn agy_shown(state: &AppState) -> bool {
+    state.config.lock().unwrap().accounts.iter().any(|a| a.provider == "antigravity" && a.visible)
+}
+
 fn codex_logs(homes: &[(String, PathBuf)]) -> Vec<CodexLog> {
     homes.iter().map(|(key, home)| CodexLog { key: key.clone(), tails: Tails::new(home.join("sessions")) }).collect()
 }
 
 fn roots(status_dir: &Path, homes: &[(String, PathBuf)]) -> Vec<Root> {
-    let mut roots = vec![Root { id: STATUS, path: status_dir.into(), recursive: false, accept: |p| p.extension().is_some_and(|x| x == "json") }];
+    let json = |p: &Path| p.extension().is_some_and(|x| x == "json");
+    let mut roots = vec![
+        Root { id: STATUS, path: status_dir.into(), recursive: false, accept: json },
+        Root { id: AGY_STATUS, path: status_dir.with_file_name(AGY_STATUS), recursive: false, accept: json },
+    ];
+    if let Some(path) = antigravity::activity_dir() {
+        roots.push(Root { id: AGY, path, recursive: true, accept: |p| p.file_name().is_some_and(|n| n == "transcript.jsonl") });
+    }
     for (_, home) in homes {
         roots.push(Root { id: SESSIONS, path: home.join("sessions"), recursive: true, accept: |p| p.extension().is_some_and(|x| x == "jsonl") });
         // 在 Codex 打字會寫這個檔：接續舊對話不會有新檔，靠它提早發現。資料夾裡其他檔會被自己的查詢動到，不看
@@ -162,6 +196,23 @@ fn read_status(state: &AppState, tabs: &[Tab], doubts: &mut Doubts, now: i64, fo
     found.offline = hub::apply_tabs(state, tabs, now);
     if ask {
         found.ask.push("claude");
+    }
+}
+
+/// 用 agy 視窗狀態列存下的額度更新目前帳號（設定頁打開開關才會有這個檔）
+fn read_agy(state: &AppState, login: Option<String>, doubts: &mut Doubts, now: i64, found: &mut Found) {
+    let Some(r) = state.config_path.parent().and_then(agy_statusline::read) else { return };
+    // 視窗可能是換帳號之前開的：只收目前登入的帳號
+    if !login.as_ref().is_some_and(|e| e.eq_ignore_ascii_case(&r.email)) {
+        return;
+    }
+    let key = snapshot::agy_id(&login);
+    let Some(known) = state.cache.lock().unwrap().get(&key).map(|c| c.windows.clone()) else { return };
+    let windows = r.windows(&known, now);
+    match hub::apply_indirect(state, &key, r.at, &windows, now) {
+        Verdict::Changed => found.changed.push(key),
+        Verdict::AskOfficial if doubts.raise(signature("antigravity", "", &windows), now) => found.ask.push("antigravity"),
+        _ => {}
     }
 }
 
@@ -249,6 +300,34 @@ mod tests {
         write(&dir, "tab2", "b@example.invalid", NOW + 9, 71.0, NOW + 3 * DAY);
         let f = step(&state, &dir, &mut doubts, NOW + 10);
         assert!(f.changed.is_empty() && !f.offline && f.ask.is_empty());
+    }
+
+    #[test]
+    fn agy_window_updates_only_the_signed_in_account() {
+        let state = test_state("live-agy");
+        let login = Some("a@example.invalid".to_string());
+        let key = snapshot::agy_id(&login);
+        let account = crate::config::AccountCfg { id: key.clone(), provider: "antigravity".into(), dir: login.clone(), name: String::new(), visible: true, extra: false };
+        state.config.lock().unwrap().accounts.push(account);
+        let known = vec![UsageWindow { group: Some("Gemini".into()), ..week(10.0, NOW + DAY).remove(0) }];
+        state.cache.lock().unwrap().insert(key.clone(), CacheEntry { email: login.clone(), queried_at: NOW, windows: known });
+        let dir = state.config_path.with_file_name(AGY_STATUS);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doubts = Doubts::default();
+        let mut go = |email: &str, at: i64, left: f64, reset: i64| {
+            let reset = chrono::DateTime::from_timestamp(reset, 0).unwrap().to_rfc3339();
+            let v = json!({"v":1,"captured_at":at,"email":email,"quota":{"gemini-weekly":{"remaining_fraction":left,"reset_time":reset}}});
+            std::fs::write(dir.join("default.json"), v.to_string()).unwrap();
+            let mut found = Found::default();
+            read_agy(&state, login.clone(), &mut doubts, at + 1, &mut found);
+            let used = state.cache.lock().unwrap()[&key].windows[0].used_percent.round();
+            (found.changed.len(), found.ask.len(), used)
+        };
+        assert_eq!(go("A@example.invalid", NOW + 5, 0.88, NOW + DAY), (1, 0, 12.0));
+        assert_eq!(go("b@example.invalid", NOW + 6, 0.5, NOW + DAY), (0, 0, 12.0)); // 換帳號前開的視窗
+        assert_eq!(go("a@example.invalid", NOW + 7, 0.95, NOW + DAY), (0, 0, 12.0)); // 閒置視窗的舊數字
+        assert_eq!(go("a@example.invalid", NOW + 80, 0.87, NOW + 3 * DAY), (0, 1, 12.0)); // 對不上 → 問官方
+        assert_eq!(go("a@example.invalid", NOW + 200, 0.87, NOW + 3 * DAY), (0, 0, 12.0)); // 同一份只問一次
     }
 
     #[test]

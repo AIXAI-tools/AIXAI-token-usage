@@ -115,7 +115,12 @@ pub(crate) fn apply_indirect(state: &AppState, key: &str, at: i64, windows: &[Us
         entry.queried_at = at;
         if let Some(p) = q.snap.providers.iter_mut().find(|p| p.key == key) {
             if p.status != "ok" || p.source.as_deref() != Some("live") {
-                p.source = Some(if a.provider == "claude" { "statusline" } else { "local_log" }.into());
+                let source = match a.provider.as_str() {
+                    "claude" => "statusline",
+                    "codex" => "local_log",
+                    _ => "live", // agy 狀態列給的就是官方剛回報的數字
+                };
+                p.source = Some(source.into());
             }
             p.status = "ok".into();
             p.reason = None;
