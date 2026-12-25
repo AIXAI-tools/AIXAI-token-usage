@@ -1,6 +1,6 @@
-// Claude 額度（主要來源）：官方 CLI 的結構化查詢 `get_usage`（TASK-042）；不支援或失敗才用文字版 `/usage`。
-// 兩種都在本機處理，不送對話、不耗額度。文字版會順便掃 7 天對話紀錄（每次讀約 2 GB），所以只當退路。
-// AItoken 不碰登入 token（ADR-013 精神不變）；都失敗時由 claude.rs 退回狀態列檔案。
+// Claude 額度（主要來源）：官方 CLI 的結構化查詢 `get_usage`（TASK-042）；只有這版 CLI 不支援時才用文字版 `/usage`。
+// 兩種都在本機處理，不送對話、不耗額度。文字版會順便掃 7 天對話紀錄（每次讀約 2 GB），暫時失敗不改用文字版。
+// AItoken 不碰登入 token（ADR-013 精神不變）；失敗時由 claude.rs 退回狀態列檔案。
 // 安全：每次回應都檢查花費必須是 0、沒有呼叫模型，否則視為異常，本次執行不再查詢。
 use crate::claude::parse_iso;
 use crate::model::{Reason, UsageWindow, WindowLabel};
@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,8 +17,6 @@ const TEXT_TIMEOUT: Duration = Duration::from_secs(45);
 const JSON_TIMEOUT: Duration = Duration::from_secs(15);
 /// 拿到答案後，等程式自己結束的時間
 const EXIT_GRACE: Duration = Duration::from_secs(3);
-/// `get_usage` 暫時失敗時，文字版最多多久用一次（它很耗磁碟）；CLI 不支援 `get_usage` 時不受限
-const TEXT_EVERY: i64 = 30 * 60;
 const MAX_OUTPUT: u64 = 2_000_000;
 /// CLI 不認得 `get_usage`，或回應裡沒有可以確認「沒花錢」的欄位
 const UNSUPPORTED_KEY: &str = "claude_usage_unsupported";
@@ -30,7 +28,6 @@ const COMMON_ARGS: [&str; 6] = ["--no-session-persistence", "--strict-mcp-config
 type ExeId = (PathBuf, u64, Option<SystemTime>);
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
-static LAST_TEXT: AtomicI64 = AtomicI64::new(0);
 /// 不支援 `get_usage` 的執行檔；升級後就再試一次
 static UNSUPPORTED: Mutex<Option<ExeId>> = Mutex::new(None);
 
@@ -72,7 +69,7 @@ pub fn fetch(config_dir: Option<&Path>, now: i64) -> Result<Usage, Reason> {
         return Err(Reason::new("offline"));
     }
     let exe = find_claude().ok_or_else(|| Reason::new("claude_cli_not_found"))?;
-    let r = query(&exe, config_dir, now, JSON_TIMEOUT, &UNSUPPORTED, &LAST_TEXT);
+    let r = query(&exe, config_dir, now, JSON_TIMEOUT, &UNSUPPORTED);
     if matches!(&r, Err(e) if e.key == "claude_cli_abnormal") {
         STOPPED.store(true, Ordering::SeqCst);
         crate::applog::log("claude usage query abnormal (cost or turns > 0); stop querying");
@@ -80,27 +77,20 @@ pub fn fetch(config_dir: Option<&Path>, now: i64) -> Result<Usage, Reason> {
     r
 }
 
-fn query(exe: &Path, config_dir: Option<&Path>, now: i64, timeout: Duration, unsupported: &Mutex<Option<ExeId>>, last_text: &AtomicI64) -> Result<Usage, Reason> {
+fn query(exe: &Path, config_dir: Option<&Path>, now: i64, timeout: Duration, unsupported: &Mutex<Option<ExeId>>) -> Result<Usage, Reason> {
     let meta = std::fs::metadata(exe).ok();
     let id: ExeId = (exe.to_path_buf(), meta.as_ref().map_or(0, |m| m.len()), meta.and_then(|m| m.modified().ok()));
     let known_unsupported = unsupported.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&id);
     if !known_unsupported {
         match run_get_usage(exe, config_dir, timeout).and_then(|v| parse_get_usage(&v)) {
             Ok(u) => return Ok(u),
-            Err(e) if e.key == "claude_cli_abnormal" => return Err(e),
             Err(e) if e.key == UNSUPPORTED_KEY => {
                 crate::applog::log("claude get_usage not supported by this CLI; use /usage text");
                 *unsupported.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
             }
-            Err(e) => {
-                if now - last_text.load(Ordering::SeqCst) < TEXT_EVERY {
-                    return Err(e);
-                }
-                crate::applog::log(&format!("claude get_usage failed ({}); try /usage text", e.key));
-            }
+            Err(e) => return Err(e),
         }
     }
-    last_text.store(now, Ordering::SeqCst);
     let out = run_text(exe, config_dir)?;
     let v: Value = serde_json::from_str(&out).map_err(|_| Reason::new("no_data"))?;
     parse_usage(&v, now).map(|windows| Usage { windows, scoped_known: true })
@@ -463,24 +453,24 @@ What's contributing to your usage?\nLast 24h · 2019 requests · 13 sessions\n  
         // 正常：只問一次，不碰文字版
         let (exe, log) = fake("ok", "type \"%~dp0json.txt\"");
         std::fs::write(exe.with_file_name("json.txt"), format!("{{\"type\":\"system\"}}\n{}\n", answer(limits()))).unwrap();
-        let (memo, last) = (Mutex::new(None), AtomicI64::new(0));
-        assert_eq!(query(&exe, None, 10_000, long, &memo, &last).unwrap().windows[0].used_percent, 59.0);
+        let memo = Mutex::new(None);
+        assert_eq!(query(&exe, None, 10_000, long, &memo).unwrap().windows[0].used_percent, 59.0);
         assert_eq!(calls(&log), ["json"]);
         // 不支援：記住，之後直接用文字版
         let (exe, log) = fake("old", "echo {\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"r2\",\"error_code\":\"unsupported_request\"}}");
-        let (memo, last) = (Mutex::new(None), AtomicI64::new(0));
+        let memo = Mutex::new(None);
         for t in [10_000, 10_300] {
-            assert_eq!(query(&exe, None, t, long, &memo, &last).unwrap().windows[0].used_percent, 7.0);
+            assert_eq!(query(&exe, None, t, long, &memo).unwrap().windows[0].used_percent, 7.0);
         }
         assert_eq!(calls(&log), ["json", "text", "text"]);
-        // 不回應：期限內結束；暫時失敗時文字版 30 分鐘只用一次
+        // 不回應：期限內結束，暫時失敗不退回文字版
         let (exe, log) = fake("hang", "ping -n 30 127.0.0.1 >nul");
-        let (memo, last) = (Mutex::new(None), AtomicI64::new(0));
+        let memo = Mutex::new(None);
         let (t, short) = (Instant::now(), Duration::from_secs(2));
-        assert_eq!(query(&exe, None, 10_000, short, &memo, &last).unwrap().windows[0].used_percent, 7.0);
-        assert_eq!(query(&exe, None, 10_300, short, &memo, &last).unwrap_err().key, "timeout");
+        assert_eq!(query(&exe, None, 10_000, short, &memo).unwrap_err().key, "timeout");
+        assert_eq!(query(&exe, None, 10_300, short, &memo).unwrap_err().key, "timeout");
         assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
-        assert_eq!(calls(&log), ["json", "text", "json"]);
+        assert_eq!(calls(&log), ["json", "json"]);
     }
 
     /// 真的查一次（cargo test -- --ignored real_get_usage --nocapture）

@@ -1,5 +1,5 @@
 //! Claude Code 狀態列：路徑、安裝、設定與前端指令。所有磁碟介面均明確傳入 app_dir。
-use crate::{claude, config::AccountCfg, refresh, state::AppState};
+use crate::{applog, claude, config::AccountCfg, refresh, state::AppState, statusline_exe};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -24,9 +24,8 @@ pub fn status_path(app_dir: &Path, account_id: &str) -> PathBuf {
 pub fn is_installed(app_dir: &Path, account_id: &str, dir: &Path) -> bool {
     read_json(&dir.join("settings.json")).ok().is_some_and(|v| {
         v.pointer("/statusLine/command").and_then(Value::as_str).is_some_and(|command| {
-            command.contains("statusline.ps1")
-                && command.contains(&format!("-Key {}", key(account_id)))
-                && app_dir.join("statusline.ps1").is_file()
+            command.contains(&format!("-Key {}", key(account_id)))
+                && ["statusline.ps1", statusline_exe::NAME].iter().any(|f| command.contains(f) && app_dir.join(f).is_file())
         })
     })
 }
@@ -111,19 +110,51 @@ pub fn install(app_dir: &Path, account_id: &str, dir: &Path) -> Result<(), Strin
     let mut config = load_config(app_dir)?;
     let account_key = key(account_id);
     if let Some(command) = settings.pointer("/statusLine/command").and_then(Value::as_str) {
-        if !command.contains("statusline.ps1") { config.prev.insert(account_key.clone(), command.into()); }
+        if !command.contains("statusline.ps1") && !command.contains(statusline_exe::NAME) { config.prev.insert(account_key.clone(), command.into()); }
     }
     fs::create_dir_all(app_dir).map_err(|_| "io")?;
     fs::write(app_dir.join("statusline.ps1"), script_bytes()).map_err(|_| "io")?;
     fs::create_dir_all(dir).map_err(|_| "io")?;
+    let command = statusline_exe::command(app_dir, &account_key, dir, statusline_exe::ready(app_dir));
+    // 已經裝過：只換自己那一段，別人包在外面的指令要留著
+    let text = original.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+    if let Some(swapped) = text.and_then(|t| statusline_exe::swap(t, &command).ok()) {
+        if let (Some(new), Some(old)) = (swapped, &original) {
+            backup(dir, old)?;
+            fs::write(path, new).map_err(|_| "io")?;
+        }
+        return save_config(app_dir, &config);
+    }
     if let Some(bytes) = original { backup(dir, &bytes)?; }
-    let command = format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" -Key {} -Dir \"{}\"",
-        app_dir.join("statusline.ps1").display(), account_key, dir.display()
-    );
     settings["statusLine"] = json!({ "type": "command", "command": command, "padding": 0 });
     fs::write(path, serde_json::to_vec_pretty(&settings).map_err(|_| "io")?).map_err(|_| "io")?;
     save_config(app_dir, &config)
+}
+
+/// App 啟動時呼叫：裝過狀態列的帳號改用小程式（每次約省 1 秒 CPU）。只動這個資料夾自己寫進去的指令，
+/// 測試版用隔離資料夾啟動時才不會改到使用者的設定
+pub fn upgrade(app_dir: &Path, accounts: &[AccountCfg]) {
+    upgrade_with(app_dir, accounts, || statusline_exe::ready(app_dir));
+}
+
+fn upgrade_with(app_dir: &Path, accounts: &[AccountCfg], ready: impl FnOnce() -> bool) {
+    let Ok(_guard) = SETTINGS_LOCK.lock() else { return };
+    let mine = |a: &AccountCfg| {
+        let dir = account_dir(a)?;
+        let text = fs::read_to_string(dir.join("settings.json")).ok()?;
+        let command = read_json(&dir.join("settings.json")).ok()?.pointer("/statusLine/command")?.as_str()?.to_string();
+        let segment = &command[statusline_exe::own_segment(&command)?];
+        [true, false].iter().any(|exe| segment == statusline_exe::command(app_dir, &key(&a.id), &dir, *exe)).then_some((key(&a.id), dir, text))
+    };
+    let found: Vec<_> = accounts.iter().filter(|a| a.provider == "claude").filter_map(mine).collect();
+    if found.is_empty() { return; }
+    let ready = ready();
+    for (key, dir, text) in found {
+        let Some(want) = statusline_exe::wanted(app_dir, &key, &dir, ready) else { continue };
+        let Ok(Some(new)) = statusline_exe::swap(&text, &want) else { continue };
+        let done = backup(&dir, text.as_bytes()).and_then(|_| fs::write(dir.join("settings.json"), new).map_err(|_| "io".into()));
+        applog::log(&format!("claude statusline command updated (program={ready}, ok={})", done.is_ok()));
+    }
 }
 
 #[derive(Serialize)]
@@ -242,7 +273,9 @@ mod tests {
         write_settings(&dir, original);
         install(&app, "claude:default", &dir).unwrap();
         let first = fs::read(dir.join("settings.json")).unwrap();
+        // 再按一次「重新設定」：已經一樣就不改檔、不多留備份
         install(&app, "claude:default", &dir).unwrap();
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), first);
         let v = read_json(&dir.join("settings.json")).unwrap();
         assert_eq!(v["permissions"], json!({"allow":["Read"]}));
         assert_eq!(v["env"], json!({"LANG":"zh_TW"}));
@@ -251,7 +284,7 @@ mod tests {
         assert_eq!(config.prev[&key("claude:default")], "cmd /c echo hi");
         let backups: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path())
             .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("settings.json.aitoken-bak-")).collect();
-        assert_eq!(backups.len(), 2);
+        assert_eq!(backups.len(), 1);
         let contents: Vec<_> = backups.iter().map(|p| {
             let name = p.file_name().unwrap().to_string_lossy();
             let stamp = name.strip_prefix("settings.json.aitoken-bak-").unwrap();
@@ -260,7 +293,32 @@ mod tests {
             fs::read(p).unwrap()
         }).collect();
         assert!(contents.contains(&original.as_bytes().to_vec()));
-        assert!(contents.contains(&first));
+    }
+
+    #[test]
+    fn reinstall_and_upgrade_keep_outer_wrapper() {
+        let (app, dir) = fixture();
+        let account = AccountCfg { id: "claude:extra".into(), provider: "claude".into(), dir: Some(dir.to_string_lossy().into()), name: String::new(), visible: true, extra: true };
+        install(&app, "claude:extra", &dir).unwrap();
+        let wrap = |inner: &str| format!("node \"C:/w x/a.mjs\" python -I g.py statusline -- {inner}");
+        let script = statusline_exe::command(&app, &key("claude:extra"), &dir, false);
+        let current = || read_json(&dir.join("settings.json")).unwrap()["statusLine"]["command"].as_str().unwrap().to_string();
+        // 別的工具把整條包起來，順便指到舊資料夾
+        write_settings(&dir, &json!({"a":1,"statusLine":{"command":wrap(&script.replace(&dir.display().to_string(), "C:/old"))}}).to_string());
+        install(&app, "claude:extra", &dir).unwrap();
+        assert_eq!(current(), wrap(&script));
+        assert!(load_config(&app).unwrap().prev.is_empty());
+        // 小程式不能用：不動。能用：只換自己那段
+        fs::write(app.join(statusline_exe::NAME), "x").unwrap();
+        upgrade_with(&app, std::slice::from_ref(&account), || false);
+        assert_eq!(current(), wrap(&script));
+        upgrade_with(&app, std::slice::from_ref(&account), || true);
+        assert_eq!(current(), wrap(&statusline_exe::command(&app, &key("claude:extra"), &dir, true)));
+        assert!(is_installed(&app, "claude:extra", &dir));
+        // 別的 AItoken 資料夾（測試版）啟動時不可以碰，連試跑都不用
+        let before = current();
+        upgrade_with(&app.with_file_name("other"), &[account], || panic!("不該檢查"));
+        assert_eq!(current(), before);
     }
 
     #[test]
@@ -346,6 +404,16 @@ mod tests {
         use std::process::{Command, Stdio};
         let home = app.parent().unwrap().join("fake-home");
         fs::create_dir_all(&home).unwrap();
+        // 小程式先在一份一樣的資料夾跑，最後比對：輸出和狀態檔都要和腳本相同
+        let twin = app.with_file_name(format!("twin-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let status = Path::new("claude-status").join(format!("{}.json", key("claude:default")));
+        fs::create_dir_all(twin.join("claude-status")).unwrap();
+        for f in [Path::new("statusline.json"), Path::new("terminal-line.json"), &status] {
+            if app.join(f).is_file() { fs::copy(app.join(f), twin.join(f)).unwrap(); }
+        }
+        let env = crate::statusline_cli::Env { home: Some(home.clone()), columns: cols.unwrap_or(0).into(), now: crate::model::now_epoch() };
+        let mut program = Vec::new();
+        crate::statusline_cli::run(&twin, &key("claude:default"), dir, raw.as_bytes(), &env, &mut program);
         let mut cmd = Command::new("powershell.exe");
         cmd.env_remove("COLUMNS");
         if let Some(c) = cols { cmd.env("COLUMNS", c.to_string()); }
@@ -359,7 +427,39 @@ mod tests {
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{:?}", out);
         assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap()
+        let saved = |d: &Path| read_json(&d.join(&status)).ok().map(|mut v| {
+            let o = v.as_object_mut().unwrap();
+            assert!(o.remove("captured_at").is_none_or(|t| t.is_i64()));
+            o.remove("src");
+            v
+        });
+        assert_eq!(saved(&twin), saved(app));
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(String::from_utf8(program).unwrap(), out);
+        out
+    }
+
+    #[test]
+    fn program_rereads_email_only_when_file_changes() {
+        let (app, dir) = fixture();
+        fs::create_dir_all(&dir).unwrap();
+        let account = dir.join(".claude.json");
+        let run = || {
+            let env = crate::statusline_cli::Env { home: None, columns: 0, now: 100 };
+            crate::statusline_cli::run(&app, "abc", &dir, br#"{"rate_limits":{"five_hour":{"used_percentage":1}}}"#, &env, &mut Vec::new());
+            read_json(&app.join("claude-status/abc.json")).unwrap()["email"].clone()
+        };
+        assert_eq!(run(), Value::Null);
+        let login = |m: &str| fs::write(&account, json!({"oauthAccount":{"emailAddress":m}}).to_string()).unwrap();
+        login("a@example.invalid");
+        assert_eq!(run(), "a@example.invalid");
+        // 內容一樣長、修改時間也相同 → 證明是沿用上次的，沒有重讀
+        let modified = fs::metadata(&account).unwrap().modified().unwrap();
+        login("b@example.invalid");
+        fs::OpenOptions::new().write(true).open(&account).unwrap().set_modified(modified).unwrap();
+        assert_eq!(run(), "a@example.invalid");
+        login("cc@example.invalid");
+        assert_eq!(run(), "cc@example.invalid");
     }
 
     #[cfg(windows)]

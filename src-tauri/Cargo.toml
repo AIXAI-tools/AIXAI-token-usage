@@ -1,8 +1,9 @@
 [package]
 name = "aixai-token-usage"
-version = "0.2.31"
+version = "0.2.32"
 description = "AIXAI Token Usage — 系統匣額度監看小工具"
 edition = "2021"
+default-run = "aixai-token-usage"
 
 [lib]
 name = "aixai_token_usage_lib"
@@ -28,7 +29,7 @@ png = "0.18"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem"] }
 
 [profile.release]
 strip = true

@@ -7,6 +7,7 @@ mod claude;
 mod claude_cli;
 mod cloudassist;
 mod codex;
+mod codex_store;
 mod colab;
 mod commands;
 mod config;
@@ -41,6 +42,9 @@ mod shot;
 mod snapshot;
 mod state;
 mod statusline;
+#[cfg(test)]
+mod statusline_cli;
+mod statusline_exe;
 mod tabstatus;
 mod terminal;
 mod tray;
@@ -157,10 +161,13 @@ pub fn run() {
             }
             let _ = cfg.save(&config_path);
 
+            let (app_dir, accounts) = (dir.clone(), cfg.accounts.clone());
             if let Some(base) = config::local_dir() {
                 applog::init(&base);
             }
             applog::log(&format!("start v{}", update::current_version()));
+            // 狀態列改用小程式；要複製檔案和試跑，不擋啟動
+            std::thread::spawn(move || statusline::upgrade(&app_dir, &accounts));
             // 上次更新留下的安裝檔暫存（新版啟動時安裝已結束）
             if let Some(d) = updater::update_dir() {
                 updater::clear_update_dir(&d);

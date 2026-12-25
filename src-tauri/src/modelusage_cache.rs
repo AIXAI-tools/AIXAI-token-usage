@@ -156,7 +156,11 @@ fn merge<'a>(files: impl Iterator<Item = &'a FileState>) -> Vec<(i64, ModelUsage
 
 /// 掃描 dirs 裡修改時間 ≥ since 的 .jsonl，結果和整份重讀相同
 pub fn scan(store_path: &Path, dirs: &[PathBuf], since: i64) -> Scan {
-    let mut old = load(store_path).files;
+    scan_with_old(store_path, dirs, since, load(store_path))
+}
+
+fn scan_with_old(store_path: &Path, dirs: &[PathBuf], since: i64, store: Store) -> Scan {
+    let mut old = store.files;
     let mut found = Vec::new();
     for d in dirs { list(d, since, &mut found); }
     let mut out = Scan { files: found.len(), ..Default::default() };
@@ -195,6 +199,8 @@ struct Live {
     loaded: bool,
     scanned_at: i64,
     rows: Vec<(i64, ModelUsage)>,
+    /// 啟動時 with_rows() 先讀到的快取，給第一次背景掃描沿用，用完即放掉
+    pending_store: Option<Store>,
 }
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
 
@@ -217,6 +223,7 @@ pub fn with_rows<T>(f: impl FnOnce(&[(i64, ModelUsage)]) -> T) -> T {
                 let mut names: Vec<_> = store.files.keys().collect();
                 names.sort();
                 l.rows = merge(names.into_iter().map(|n| &store.files[n]));
+                l.pending_store = Some(store);
             }
         }
         f(&l.rows)
@@ -225,15 +232,22 @@ pub fn with_rows<T>(f: impl FnOnce(&[(i64, ModelUsage)]) -> T) -> T {
 
 /// 距離上次掃描滿 30 分鐘就在背景掃一次；數字有變才呼叫 changed 重算畫面
 pub fn refresh_in_background(dirs: Vec<PathBuf>, since: i64, now: i64, changed: impl FnOnce() + Send + 'static) {
-    let due = with_live(|l| {
+    let (due, initial_store) = with_live(|l| {
         let due = now - l.scanned_at >= SCAN_EVERY;
-        if due { l.scanned_at = now; } // 先記時間，掃描期間不會再開第二個
-        due
+        if due {
+            l.scanned_at = now; // 先記時間，掃描期間不會再開第二個
+            (true, l.pending_store.take())
+        } else {
+            (false, None)
+        }
     });
     let (true, Some(path)) = (due, store_path()) else { return };
     std::thread::spawn(move || {
         let t = Instant::now();
-        let s = scan(&path, &dirs, since);
+        let s = match initial_store {
+            Some(store) => scan_with_old(&path, &dirs, since, store),
+            None => scan(&path, &dirs, since),
+        };
         crate::applog::log(&format!(
             "model usage scan rows={} files={} read={} bytes={} ms={}",
             s.rows.len(), s.files, s.files_read, s.bytes_read, t.elapsed().as_millis()

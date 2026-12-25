@@ -1,9 +1,11 @@
 // Codex 額度：透過官方 `codex app-server`（stdio JSON-RPC）查詢。
 // 安全：本程式不讀 Codex 的任何憑證檔，登入與連線全部由 codex 自己處理；
 //       只允許呼叫白名單內的唯讀方法。
+use crate::codex_store::Store;
 use crate::model::{mask_email, now_epoch, Provider, Reason, UsageWindow, WindowLabel};
 use crate::plan_types::ResetCredit;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -13,13 +15,13 @@ use std::time::{Duration, Instant};
 /// 只准呼叫這些方法。協定裡另有 logout、消耗重置額度等會改變狀態的方法，一律禁止。
 const ALLOWED_METHODS: &[&str] = &["initialize", "initialized", "account/read", "account/rateLimits/read", "model/list"];
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// 用專用資料夾時，正常 0.2 秒就啟動好；超過這個時間代表它在重讀對話紀錄，要立刻停掉
+const STORE_START: Duration = Duration::from_secs(5);
 
 /// 唯讀模型清單；所有頁面共用既有 RPC 的總逾時與程序清理。
 pub fn list_models(dir: Option<&Path>) -> Result<Vec<crate::models::ModelEntry>, Reason> {
     let exe = find_codex().ok_or_else(|| Reason::new("codex_not_found"))?;
-    let mut rpc = Rpc::start(&exe, dir)?;
-    rpc.call(1, "initialize", json!({ "clientInfo": { "name": "aixai-token-usage", "version": env!("CARGO_PKG_VERSION") } }))?;
-    rpc.send(None, "initialized", Value::Null)?;
+    let mut rpc = connect(&exe, dir)?;
     crate::models::collect_codex_pages(|page, cursor| {
         rpc.call(page + 2, "model/list", json!({ "cursor": cursor }))
     })
@@ -100,18 +102,46 @@ fn find_codex() -> Option<PathBuf> {
 
 struct Rpc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     rx: mpsc::Receiver<Value>,
+    /// 先到、但還沒輪到處理的回應
+    early: HashMap<u64, Value>,
     deadline: Instant,
 }
 
-impl Rpc {
-    fn start(exe: &PathBuf, codex_home: Option<&Path>) -> Result<Self, Reason> {
-        let mut cmd = Command::new(exe);
-        if let Some(h) = codex_home {
-            cmd.env("CODEX_HOME", h);
+/// 啟動 app-server 並完成 initialize。先用專用資料夾（省讀取），不行就照 Codex 預設再開一次
+fn connect(exe: &Path, dir: Option<&Path>) -> Result<Rpc, Reason> {
+    let base = crate::config::local_dir();
+    // 暖身時關掉外掛：家目錄是空的，Codex 會在背景用 git 下載外掛清單，它結束後 git 還會多跑約 10 秒
+    let warm_up = |home: &Path, db: &Path| Rpc::open(exe, &["-c", "features.plugins=false"], Some(home), Some(db), STORE_START).map(Rpc::close).is_ok();
+    if let Some(mut store) = base.and_then(|b| Store::open(&b, exe, dir, warm_up)) {
+        let rpc = Rpc::open(exe, &[], dir, Some(&store.sqlite_home()), STORE_START);
+        store.report(rpc.is_ok());
+        match rpc {
+            Ok(rpc) => return Ok(rpc),
+            Err(e) => crate::applog::log(&format!("codex store start failed ({}); use codex defaults", e.key)),
         }
-        cmd.arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    }
+    Rpc::open(exe, &[], dir, None, TIMEOUT)
+}
+
+impl Rpc {
+    fn open(exe: &Path, extra: &[&str], codex_home: Option<&Path>, sqlite_home: Option<&Path>, limit: Duration) -> Result<Self, Reason> {
+        let mut rpc = Self::start(exe, extra, codex_home, sqlite_home)?;
+        rpc.send(Some(1), "initialize", json!({ "clientInfo": { "name": "aixai-token-usage", "version": env!("CARGO_PKG_VERSION") } }))?;
+        rpc.wait(1, limit)?;
+        rpc.send(None, "initialized", Value::Null)?;
+        Ok(rpc)
+    }
+
+    fn start(exe: &Path, extra: &[&str], codex_home: Option<&Path>, sqlite_home: Option<&Path>) -> Result<Self, Reason> {
+        let mut cmd = Command::new(exe);
+        for (name, dir) in [("CODEX_HOME", codex_home), ("CODEX_SQLITE_HOME", sqlite_home)] {
+            if let Some(d) = dir {
+                cmd.env(name, d);
+            }
+        }
+        cmd.arg("app-server").args(extra).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -131,7 +161,7 @@ impl Rpc {
                 }
             }
         });
-        Ok(Self { child, stdin, rx, deadline: Instant::now() + TIMEOUT })
+        Ok(Self { child, stdin: Some(stdin), rx, early: HashMap::new(), deadline: Instant::now() + TIMEOUT })
     }
 
     fn send(&mut self, id: Option<u64>, method: &str, params: Value) -> Result<(), Reason> {
@@ -142,28 +172,43 @@ impl Rpc {
         if let Some(id) = id {
             msg["id"] = json!(id);
         }
-        writeln!(self.stdin, "{msg}").and_then(|_| self.stdin.flush()).map_err(|e| Reason::error(e.to_string()))
+        let stdin = self.stdin.as_mut().ok_or_else(|| Reason::error("stdin"))?;
+        writeln!(stdin, "{msg}").and_then(|_| stdin.flush()).map_err(|e| Reason::error(e.to_string()))
     }
 
     fn call(&mut self, id: u64, method: &str, params: Value) -> Result<Value, Reason> {
         self.send(Some(id), method, params)?;
-        loop {
-            let left = self.deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Reason::new("timeout"));
-            }
-            match self.rx.recv_timeout(left) {
-                Ok(v) if v.get("id").and_then(Value::as_u64) == Some(id) => {
-                    if let Some(err) = v.get("error") {
-                        let msg = err.get("message").and_then(Value::as_str).unwrap_or("unknown");
-                        return Err(Reason::error(msg.to_string()));
+        self.wait(id, TIMEOUT)
+    }
+
+    /// 等某一個回應，最多 limit，也不超過整體期限。先到的其他回應留著，之後 wait 它時直接用
+    fn wait(&mut self, id: u64, limit: Duration) -> Result<Value, Reason> {
+        let until = self.deadline.min(Instant::now() + limit);
+        while !self.early.contains_key(&id) {
+            match self.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                // 沒有 id 的是通知，略過
+                Ok(v) => {
+                    if let Some(got) = v.get("id").and_then(Value::as_u64) {
+                        self.early.insert(got, v);
                     }
-                    return Ok(v.get("result").cloned().unwrap_or(Value::Null));
                 }
-                Ok(_) => continue, // 通知或其他回應，略過
                 Err(mpsc::RecvTimeoutError::Timeout) => return Err(Reason::new("timeout")),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Reason::error("codex app-server exited")),
             }
+        }
+        let v = self.early.remove(&id).unwrap_or(Value::Null);
+        if let Some(err) = v.get("error") {
+            return Err(Reason::error(err.get("message").and_then(Value::as_str).unwrap_or("unknown").to_string()));
+        }
+        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// 關掉輸入讓它自己結束（資料庫才會寫完整），最多等 3 秒
+    fn close(mut self) {
+        self.stdin = None;
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -181,11 +226,15 @@ fn fetch_live(dir: Option<&Path>) -> Result<(Provider, Vec<ResetCredit>), Reason
         return Err(Reason::new("not_logged_in"));
     }
     let exe = find_codex().ok_or_else(|| Reason::new("codex_not_found"))?;
-    let mut rpc = Rpc::start(&exe, dir)?;
-    rpc.call(1, "initialize", json!({ "clientInfo": { "name": "aixai-token-usage", "version": env!("CARGO_PKG_VERSION") } }))?;
-    rpc.send(None, "initialized", Value::Null)?;
+    let mut rpc = connect(&exe, dir)?;
+    read_account_and_limits(&mut rpc)
+}
 
-    let acct = rpc.call(2, "account/read", json!({ "refreshToken": false }))?;
+/// 兩個查詢同時送出，但一定先看帳號：額度會先到，要知道是誰的才能用
+fn read_account_and_limits(rpc: &mut Rpc) -> Result<(Provider, Vec<ResetCredit>), Reason> {
+    rpc.send(Some(2), "account/read", json!({ "refreshToken": false }))?;
+    rpc.send(Some(3), "account/rateLimits/read", Value::Null)?;
+    let acct = rpc.wait(2, TIMEOUT)?;
     let account = acct.get("account").cloned().unwrap_or(Value::Null);
     let email = match account.get("type").and_then(Value::as_str) {
         None => return Err(Reason::new("not_logged_in")),
@@ -193,7 +242,7 @@ fn fetch_live(dir: Option<&Path>) -> Result<(Provider, Vec<ResetCredit>), Reason
         Some(_) => account.get("email").and_then(Value::as_str).map(|s| s.to_lowercase()),
     };
 
-    let limits = rpc.call(3, "account/rateLimits/read", Value::Null)?;
+    let limits = rpc.wait(3, TIMEOUT)?;
     let windows = parse_live_limits(&limits);
     if windows.is_empty() {
         return Err(Reason::new("no_data"));
@@ -414,6 +463,54 @@ mod tests {
         for empty in [json!({}), json!({"rateLimitResetCredits":null}),
             json!({"rateLimitResetCredits":{"credits":null}})] {
             assert!(parse_reset_credits(&empty, "a@example.com").is_empty());
+        }
+    }
+
+    /// 假的 app-server：一啟動就照順序吐出 replies，然後等到被結束；每次啟動在 calls.txt 記下資料庫資料夾
+    #[cfg(windows)]
+    fn fake(name: &str, replies: &[Value]) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("aitoken-fakecodex-{name}-{}-{}", std::process::id(), chrono::Utc::now().timestamp_millis()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("out.txt"), replies.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
+        let exe = d.join("codex.cmd");
+        std::fs::write(&exe, "@echo off\r\necho [%CODEX_SQLITE_HOME%]>>\"%~dp0calls.txt\"\r\ntype \"%~dp0out.txt\"\r\nset /p x=\r\nset /p x=\r\nset /p x=\r\nset /p x=\r\n").unwrap();
+        exe
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn limits_arriving_first_still_wait_for_account() {
+        let limits = json!({"id":3,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":6,"windowDurationMins":300,"resetsAt":1793686963}}}}});
+        let hello = json!({"id":1,"result":{}});
+        let run = |name: &str, account: Value| {
+            let exe = fake(name, &[json!({"method":"note"}), hello.clone(), limits.clone(), json!({"id":2,"result":{"account":account}})]);
+            read_account_and_limits(&mut Rpc::open(&exe, &[], None, None, TIMEOUT).unwrap())
+        };
+        let (p, _) = run("ok", json!({"type":"chatgpt","email":"A@Example.invalid"})).unwrap();
+        assert_eq!((p.account_full.as_deref(), p.windows[0].used_percent), (Some("a@example.invalid"), 6.0));
+        // 額度已經到了，但沒登入或是金鑰模式 → 不能拿來用
+        assert_eq!(run("none", Value::Null).unwrap_err().key, "not_logged_in");
+        assert_eq!(run("key", json!({"type":"apiKey"})).unwrap_err().key, "api_key_mode");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slow_start_is_cut_off() {
+        let exe = fake("slow", &[json!({"method":"note"})]);
+        let t = Instant::now();
+        assert!(Rpc::open(&exe, &[], None, Some(Path::new("C:/db")), Duration::from_millis(1500)).is_err());
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!(std::fs::read_to_string(exe.with_file_name("calls.txt")).unwrap().trim(), "[C:/db]");
+    }
+
+    /// 實機檢查：真的查一次，印耗時與額度；不印 email（配合 AITOKEN_DATA_DIR 用隔離資料夾）
+    #[test]
+    #[ignore]
+    fn real_codex_limits() {
+        for _ in 0..3 {
+            let t = Instant::now();
+            let (p, credits) = fetch_live(None).unwrap();
+            println!("{:?} {:?} credits={}", t.elapsed(), p.windows.iter().map(|w| (w.label.kind.clone(), w.used_percent, w.resets_at)).collect::<Vec<_>>(), credits.len());
         }
     }
 

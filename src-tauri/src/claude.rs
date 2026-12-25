@@ -4,7 +4,10 @@ use crate::config::home_dir;
 use crate::model::{now_epoch, Reason, UsageWindow, WindowLabel};
 use crate::statusline;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 pub struct ClaudeResult {
     pub email: Option<String>,
@@ -26,11 +29,30 @@ pub fn default_dir() -> Option<PathBuf> {
 
 /// 帳號 email：預設資料夾在 ~/.claude.json，額外資料夾在 <資料夾>\.claude.json
 fn read_email(dir: &Path) -> Option<String> {
+    // .claude.json 約 0.4 MB，每輪查詢前後都會查 email；大小與修改時間沒變就沿用記憶
+    type Known = HashMap<PathBuf, (u64, SystemTime, String)>;
+    static CACHE: Mutex<Option<Known>> = Mutex::new(None);
     let home = home_dir();
     let is_default = home.as_ref().is_some_and(|h| h.join(".claude") == dir);
     let file = if is_default { home?.join(".claude.json") } else { dir.join(".claude.json") };
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-    v.pointer("/oauthAccount/emailAddress").and_then(Value::as_str).map(str::to_string)
+    // 先取中繼資料再讀內容，這樣讀到一半被改寫時下次一定會重讀
+    let meta = std::fs::metadata(&file).ok()?;
+    let stamp = meta.modified().ok().map(|m| (meta.len(), m));
+    if let Some((len, mtime)) = stamp {
+        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((l, m, email)) = g.as_ref().and_then(|c| c.get(&file)) {
+            if *l == len && *m == mtime {
+                return Some(email.clone());
+            }
+        }
+    }
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+    let email = v.pointer("/oauthAccount/emailAddress").and_then(Value::as_str).map(str::to_string)?;
+    if let Some((len, mtime)) = stamp {
+        let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        g.get_or_insert_with(HashMap::new).insert(file, (len, mtime, email.clone()));
+    }
+    Some(email)
 }
 
 pub fn fetch(app_dir: &Path, account_id: &str, dir: &Path) -> ClaudeResult {
@@ -164,22 +186,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let login = |m: &str| std::fs::write(dir.join(".claude.json"), json!({"oauthAccount":{"emailAddress":m}}).to_string()).unwrap();
         let usage = |used: f64| Ok(Usage { windows: vec![UsageWindow::new(WindowLabel::from_minutes(10080, None), used, None)], scoped_known: true });
-        // 第一次查到一半換帳號 → 丟掉重查，第二次的才算
+        // 第一次查到一半換帳號 → 丟掉重查，第二次的才算（故意用不同長度，避免同毫秒內寫檔修改時間相同）
         login("a@example.invalid");
         let mut n = 0;
         let r = fetch_with(&app, "claude:test", &dir, 100, || {
             n += 1;
             if n == 1 {
-                login("b@example.invalid");
+                login("bb@example.invalid");
                 usage(69.0)
             } else {
                 usage(37.0)
             }
         });
-        assert_eq!((n, r.email.as_deref(), r.windows.unwrap()[0].used_percent), (2, Some("b@example.invalid"), 37.0));
+        assert_eq!((n, r.email.as_deref(), r.windows.unwrap()[0].used_percent), (2, Some("bb@example.invalid"), 37.0));
         // 只有大小寫不同不算換
         let r = fetch_with(&app, "claude:test", &dir, 100, || {
-            login("B@Example.invalid");
+            login("BB@Example.invalid");
             usage(38.0)
         });
         assert!(r.live && r.scoped_known && r.windows.unwrap()[0].used_percent == 38.0);
@@ -187,10 +209,28 @@ mod tests {
         let mut n = 0;
         let r = fetch_with(&app, "claude:test", &dir, 100, || {
             n += 1;
-            login(&format!("c{n}@example.invalid"));
+            login(&format!("{}@example.invalid", "c".repeat(n + 2)));
             usage(1.0)
         });
         assert!(n == 2 && !r.live && r.windows.is_err());
+    }
+
+    #[test]
+    fn read_email_caches_and_reloads_on_change() {
+        let root = std::env::temp_dir().join(format!("aitoken-claude-email-{}-{}", std::process::id(), now_epoch()));
+        let dir = root.join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".claude.json");
+        assert_eq!(read_email(&dir), None);
+        std::fs::write(&file, json!({"oauthAccount":{"emailAddress":"one@example.invalid"}}).to_string()).unwrap();
+        assert_eq!(read_email(&dir).as_deref(), Some("one@example.invalid"));
+        assert_eq!(read_email(&dir).as_deref(), Some("one@example.invalid"));
+        std::fs::write(&file, json!({"oauthAccount":{"emailAddress":"second-user@example.invalid"}}).to_string()).unwrap();
+        assert_eq!(read_email(&dir).as_deref(), Some("second-user@example.invalid"));
+        std::fs::write(&file, "broken").unwrap();
+        assert_eq!(read_email(&dir), None);
+        std::fs::rename(&file, dir.join("moved.json")).unwrap();
+        assert_eq!(read_email(&dir), None);
     }
 
     #[test]
