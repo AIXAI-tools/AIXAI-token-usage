@@ -29,7 +29,7 @@ import { getClaudeStatusline, getTerminalLine } from "./views/claudeStatus";
 import { dismissModelChange, getModelWatch, reportModelChange, type ModelWatchState } from "./views/modelWatch";
 import { bindFeatureEvents, type FeatureState } from "./featureEvents";
 import { createPanel, hasDraft } from "./panel";
-import { getPlanView, planPending, startPlan } from "./planFeature";
+import { getPlanView, planPending, reopenPlan, repaintMain, startPlan } from "./planFeature";
 import { bindResourcesEvents, renderResources, type FlowCredits } from "./views/resources";
 import { fetchColabView, fetchGCreditsView, type ColabView, type GCreditsUiState, type GCreditsView } from "./views/gcredits";
 import {
@@ -181,8 +181,9 @@ function closeSettings() {
 }
 
 let lastHeight = 0;
+let reopening = false; // 藏著的面板正在換成最新數字：畫好之前不回報高度，Rust 收到高度才會顯示
 function fit() {
-  if (view === "main" && planPending()) return;
+  if (reopening || (view === "main" && planPending())) return;
   // 面板高度跟著內容走，交給 Rust 端調整並貼齊右下角
   const h = Math.ceil($("panel").getBoundingClientRect().height);
   if (h > 0 && h !== lastHeight) {
@@ -233,7 +234,8 @@ function render() {
     return;
   }
   renderMain(snapshot, showUsed, collapsed, ext.modelWatch, ext.csInstalling, ext.csFailed);
-  fit();
+  // 有額度規劃時由它畫完再量；在這裡先量會量到還沒換上去的版面，視窗會縮一下又放大
+  if (!getPlanView()) fit();
 }
 
 // ---- 事件 ----
@@ -339,13 +341,49 @@ const panel = createPanel({
   onDraftChange: () => { applyDots(); if (view === "settings") renderSettings(); },
 });
 
-async function syncSettings() {
+async function pullSettings() {
   const s = await invoke<Settings>("get_settings").catch(() => null);
   if (s) {
     settings = s;
     applyLang(s.zh);
   }
+}
+
+async function syncSettings() {
+  await pullSettings();
   render();
+}
+
+const pullSnapshot = () => invoke<Snapshot>("get_snapshot").then(setSnapshot).catch(() => {});
+
+/** 主畫面以外的狀態：開面板時各抓一次，晚一點到沒關係 */
+function pullRest() {
+  invoke<boolean>("report_unread").then((u) => { reportUnread = u; applyDots(); }).catch(() => {});
+  invoke<UpdateState>("get_update_state").then((s) => { upd = s; if (view === "main") applyDots(); }).catch(() => {});
+  void getModelWatch().then((mw) => { if (mw) { ext.modelWatch = mw; if (view === "main" || view === "settings") render(); } });
+  void getClaudeStatusline().then((cs) => { if (cs) { ext.claudeStatus = cs; if (view === "settings") render(); } });
+  void fetchGCreditsView().then((v) => {
+    if (!v) return;
+    gcreditsView = v;
+    if (view === "resources") render();
+    else if (view === "settings") renderSettings();
+  });
+  refreshColab();
+}
+
+// 面板收起後先藏著（panel.rs）：藏著時收不到任何事件，所以再打開時全部重抓，畫好才顯示
+async function reopen() {
+  reopening = true;
+  view = "main";
+  await Promise.all([pullSnapshot(), pullSettings(), reopenPlan()]);
+  render();
+  repaintMain();
+  (document.activeElement as HTMLElement | null)?.blur();
+  $("groups").scrollTop = 0;
+  reopening = false;
+  lastHeight = 0;
+  fit();
+  pullRest();
 }
 
 // 三家各自送來，先後可能顛倒：只收序號比較新的
@@ -360,15 +398,12 @@ const claudeBusy = () => snapshot.providers.some((p) => p.id === "claude" && p.r
 listen<Snapshot>("snapshot", (e) => { setSnapshot(e.payload); if (view === "main") render(); });
 listen("settings-changed", () => { void syncSettings(); });
 listen<boolean>("reports-changed", (e) => { reportUnread = e.payload; applyDots(); if (view === "settings") renderSettings(); });
-invoke<boolean>("report_unread").then((u) => { reportUnread = u; applyDots(); }).catch(() => {});
 listen<UpdateState>("update-state", (e) => { upd = e.payload; render(); });
-invoke<UpdateState>("get_update_state").then((s) => { upd = s; if (view === "main") applyDots(); }).catch(() => {});
 listen<ModelWatchState>("model-watch", (e) => { ext.modelWatch = e.payload; if (view === "main" || view === "settings") render(); });
 listen("open-model-report", () => { void openModelReport(); });
-void getModelWatch().then((mw) => { if (mw) { ext.modelWatch = mw; if (view === "main" || view === "settings") render(); } });
-void getClaudeStatusline().then((cs) => { if (cs) { ext.claudeStatus = cs; if (view === "settings") render(); } });
-invoke<Snapshot>("get_snapshot").then((s) => { setSnapshot(s); render(); }).catch(() => render());
-void syncSettings().then(async () => {
+void pullSnapshot().then(render);
+pullRest();
+const started = syncSettings().then(async () => {
   // 測試用：AITOKEN_START_VIEW=settings 直接進設定頁
   await panel.start(); // 只放回回報草稿，頁面一律從主畫面開始
   const sv0 = await invoke<string>("start_view").catch(() => "");
@@ -379,19 +414,15 @@ void syncSettings().then(async () => {
   else if (sv0 === "reports") await openReports();
 });
 // 額度規劃：新版面板、計畫分頁、設定頁的重置券（planFeature.ts）
-startPlan({
+const planned = startPlan({
   getView: () => view,
   fit,
   render,
   openSettings,
 });
-void fetchGCreditsView().then((v) => {
-  if (!v) return;
-  gcreditsView = v;
-  if (view === "resources") render();
-  else if (view === "settings") renderSettings();
-});
-// Colab 餘額：啟動查一次，之後每 5 分鐘再查（後端也快取 5 分鐘）；跑 GPU 時數字才會動
+// 都畫好了才通知 Rust：之後收起會藏著，再打開就送 panel-open 來
+void Promise.all([started, planned, listen("panel-open", () => { void reopen(); })]).then(() => invoke("panel_booted")).catch(() => {});
+// Colab 餘額：開面板時查一次，之後每 5 分鐘再查（後端也快取 5 分鐘）；跑 GPU 時數字才會動
 function refreshColab() {
   void fetchColabView().then((c) => {
     const changed = JSON.stringify(c) !== JSON.stringify(colabView);
@@ -399,7 +430,6 @@ function refreshColab() {
     if (changed && view === "resources") render();
   });
 }
-refreshColab();
 setInterval(refreshColab, 300_000);
 // 重置倒數每 30 秒重畫一次（不重新查詢）
 setInterval(() => { if (view === "main" || view === "resources" || view === "cloud") render(); }, 30_000);

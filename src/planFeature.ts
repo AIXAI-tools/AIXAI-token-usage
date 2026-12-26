@@ -19,6 +19,7 @@ type Deps = {
 let planView: PlanView | null = null;
 /** AI 資源表沿用主畫面已算好的資料 */
 export const getPlanView = (): PlanView | null => planView;
+let planEvents = 0;
 // asking：還沒問到；waiting：後端還在算第一份；ready：有資料；failed：讀取失敗，退回基本列表
 let planState: "asking" | "waiting" | "ready" | "failed" = "asking";
 /** 還沒問到資料前先不要量高度、不要讓面板出現 */
@@ -116,7 +117,14 @@ function paintMain() {
   deps.fit();
 }
 
-function repaintMain() {
+/** 藏起來的面板又打開：回到剛開面板的樣子，再拿最新的資料 */
+export async function reopenPlan(): Promise<void> {
+  expanded = usedPick = null;
+  form = {};
+  await loadPlan();
+}
+
+export function repaintMain() {
   $("groups").querySelector(".plan-root")?.remove();
   paintMain();
 }
@@ -245,7 +253,16 @@ function onMainClick(e: Event) {
   repaintMain();
 }
 
-export function startPlan(d: Deps) {
+async function loadPlan() {
+  const seen = planEvents;
+  const got = await invoke<PlanView | null>("get_plan_view", { tzOffset: tzOffset() }).catch(() => undefined);
+  if (planEvents !== seen) return; // 等待期間 plan 事件先到就用事件那份（比較新）
+  if (got) [planView, planState] = [got, "ready"];
+  else if (!planView) planState = got === null ? "waiting" : "failed";
+}
+
+/** 第一次拿到資料並畫好才完成 */
+export function startPlan(d: Deps): Promise<void> {
   deps = d;
   // 既有畫面重畫（#groups、設定頁內容被換掉）後，把新版內容補回去
   new MutationObserver(paintMain).observe($("groups"), { childList: true });
@@ -254,18 +271,14 @@ export function startPlan(d: Deps) {
   $("view-settings").addEventListener("click", (e) => void onSettingsClick(e));
   $("view-settings").addEventListener("change", (e) => void onSettingsChange(e));
   void listen<PlanView>("plan", (e) => {
+    planEvents++;
     planView = e.payload;
     planState = "ready";
     if (deps.getView() === "main") repaintMain();
   });
-  void (async () => {
+  return (async () => {
     cfg = await invoke<PlanCfg>("get_plan_cfg").catch(() => cfg);
-    const first = await invoke<PlanView | null>("get_plan_view", { tzOffset: tzOffset() }).catch(() => undefined);
-    // 等待期間 plan 事件先到就用事件那份（比較新）
-    if (!planView) {
-      planView = first ?? null;
-      planState = first ? "ready" : first === null ? "waiting" : "failed";
-    }
+    await loadPlan();
     if (planState === "failed" && deps.getView() === "main") {
       deps.render();
       return;

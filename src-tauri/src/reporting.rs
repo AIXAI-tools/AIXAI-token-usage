@@ -1,18 +1,18 @@
 //! 回報：診斷擷取、送出、回覆查詢與相關指令
 use crate::model::now_epoch;
 use crate::state::{zh_of, AppState};
-use crate::tray::PANEL;
+use crate::panel;
 use crate::{applog, feedback, reports, shot, update};
 use serde::Serialize;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 pub(crate) const REPLY_EVERY: Duration = Duration::from_secs(6 * 3600);
 pub(crate) const REPORTS_EVENT: &str = "reports-changed";
 
 pub(crate) fn emit_reports(app: &AppHandle) {
     let unread = app.state::<AppState>().reports.lock().unwrap().unread_count() > 0;
-    let _ = app.emit_to(PANEL, REPORTS_EVENT, unread);
+    panel::emit(app, REPORTS_EVENT, unread);
 }
 
 /// 查回覆（只送編號）；失敗靜默寫 log。回傳新增則數
@@ -44,7 +44,7 @@ pub(crate) fn check_replies(app: &AppHandle) -> usize {
 /// 擷取面板自己的畫面（只對面板視窗的 HWND 取圖，不碰螢幕）
 #[tauri::command]
 pub(crate) fn capture_panel_shot(app: AppHandle) -> bool {
-    let Some(win) = app.get_webview_window(PANEL) else { return false };
+    let Some(win) = panel::window(&app) else { return false };
     let Ok(h) = win.hwnd() else { return false };
     let png = shot::capture_window_png(h.0 as isize);
     let ok = png.is_some();

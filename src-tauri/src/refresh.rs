@@ -4,12 +4,13 @@ use crate::hub::{self, Reading};
 use crate::model::{now_epoch, Provider, Reason, Snapshot};
 use crate::snapshot::{accounts_of, fetch_platform_in, is_removable, Fetched};
 use crate::state::{platform_name, zh_of, AppState};
-use crate::tray::{update_tray, PANEL};
+use crate::panel;
+use crate::tray::update_tray;
 use crate::{applog, notify, tabstatus};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 pub(crate) const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -155,7 +156,7 @@ fn send_notifications(app: &AppHandle, snap: &Snapshot, changed: &[String]) {
 
 fn emit_panel(app: &AppHandle) -> Snapshot {
     let snap = app.state::<AppState>().snapshot.lock().unwrap().clone();
-    let _ = app.emit_to(PANEL, "snapshot", snap.clone());
+    panel::emit(app, "snapshot", snap.clone());
     snap
 }
 
@@ -180,7 +181,7 @@ pub(crate) fn spawn_refresh_loop(app: &AppHandle) {
             // 等網頁載入完成再打開，太早顯示會被初始化時的失焦事件收起來
             std::thread::sleep(Duration::from_secs(2));
             let h = handle.clone();
-            let _ = handle.run_on_main_thread(move || crate::tray::toggle_panel(&h));
+            let _ = handle.run_on_main_thread(move || panel::toggle(&h));
         }
         loop {
             std::thread::sleep(REFRESH_EVERY);

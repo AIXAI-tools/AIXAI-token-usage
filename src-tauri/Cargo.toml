@@ -1,6 +1,6 @@
 [package]
 name = "aixai-token-usage"
-version = "0.2.35"
+version = "0.2.36"
 description = "AIXAI Token Usage — 系統匣額度監看小工具"
 edition = "2021"
 default-run = "aixai-token-usage"
@@ -29,6 +29,9 @@ png = "0.18"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+# 暫停藏起來的面板用；版本要和 tauri 用的一樣
+webview2-com = "0.39"
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security"] }
 
 [profile.release]

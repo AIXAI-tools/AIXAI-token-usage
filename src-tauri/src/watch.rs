@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 const INTERVAL: i64 = 12 * 3600;
@@ -53,7 +53,7 @@ pub(crate) fn get_model_watch(app: AppHandle) -> WatchDto {
 }
 
 fn emit(app: &AppHandle) {
-    let _ = app.emit("model-watch", get_model_watch(app.clone()));
+    crate::panel::emit(app, "model-watch", get_model_watch(app.clone()));
 }
 
 #[tauri::command(rename_all = "snake_case")]

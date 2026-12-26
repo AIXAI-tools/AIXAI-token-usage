@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aixai-token-usage"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -36,6 +36,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "ureq",
  "url",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

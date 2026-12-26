@@ -6,7 +6,6 @@ use crate::model::Snapshot;
 use crate::{notify, reports, update};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Instant;
 use tauri::menu::{CheckMenuItem, MenuItem, Submenu};
 
 /// 右鍵選單上要隨語言／狀態更新的項目（獨立管理，不放進 AppState：測試程式連結到選單元件會無法啟動）
@@ -26,7 +25,6 @@ pub(crate) struct AppState {
     /// 哪幾家正在查
     pub(crate) gate: Mutex<hub::Gate>,
     pub(crate) saved: Mutex<hub::Saved>,
-    pub(crate) last_hidden: Mutex<Option<Instant>>,
     pub(crate) config: Mutex<Config>,
     pub(crate) config_path: PathBuf,
     pub(crate) cache: Mutex<Cache>,
@@ -55,7 +53,6 @@ pub(crate) fn test_state(name: &str) -> AppState {
         snapshot: Mutex::default(),
         gate: Mutex::default(),
         saved: Mutex::default(),
-        last_hidden: Mutex::default(),
         config: Mutex::new(config),
         config_path: dir.join("config.json"),
         cache: Mutex::default(),

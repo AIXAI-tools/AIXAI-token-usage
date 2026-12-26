@@ -40,6 +40,7 @@ mod museusage;
 mod notify;
 mod plan_types;
 mod pace;
+mod panel;
 mod planlive;
 mod planner;
 mod planview;
@@ -74,8 +75,8 @@ pub fn run() {
     tauri::Builder::default()
         // 只允許一份：重複開啟時改為打開原本那份的面板
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if !app.get_webview_window(tray::PANEL).is_some_and(|w| w.is_visible().unwrap_or(false)) {
-                tray::toggle_panel(app);
+            if !panel::is_shown() {
+                panel::toggle(app);
             }
         }))
         .plugin(tauri_plugin_notification::init())
@@ -96,6 +97,7 @@ pub fn run() {
             commands::panel_state_set,
             commands::panel_draft_get,
             commands::panel_close,
+            panel::panel_booted,
             commands::set_account,
             commands::remove_account,
             commands::set_offline_visible,
@@ -199,7 +201,6 @@ pub fn run() {
                 snapshot: Mutex::new(Snapshot { rev: 0, updated_at: None, refreshing: true, providers }),
                 gate: Mutex::default(),
                 saved: Mutex::default(),
-                last_hidden: Mutex::new(None),
                 config: Mutex::new(cfg),
                 config_path,
                 cache: Mutex::new(cache),

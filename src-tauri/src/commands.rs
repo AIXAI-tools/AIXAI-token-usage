@@ -5,7 +5,8 @@ use crate::model::{mask_email, Snapshot};
 use crate::hub;
 use crate::refresh::{emit_snapshot, refresh_all, refresh_soon};
 use crate::state::{zh_of, AppState};
-use crate::tray::{change_language, panel_width, place_panel, reveal_panel, PANEL};
+use crate::panel;
+use crate::tray::change_language;
 use crate::applog;
 use serde::Serialize;
 use tauri::{AppHandle, LogicalSize, Manager, State};
@@ -185,12 +186,12 @@ pub(crate) fn refresh(app: AppHandle) -> Snapshot {
 
 #[tauri::command]
 pub(crate) fn panel_resize(app: AppHandle, height: f64) {
-    let Some(win) = app.get_webview_window(PANEL) else { return };
+    let Some(win) = panel::window(&app) else { return };
     let h = height.clamp(120.0, 900.0);
-    let width = panel_width(zh_of(&app.state::<AppState>().config.lock().unwrap()));
+    let width = panel::width(zh_of(&app.state::<AppState>().config.lock().unwrap()));
     let _ = win.set_size(LogicalSize::new(width, h));
-    place_panel(&win);
-    reveal_panel(&app);
+    panel::place(&win);
+    panel::reveal(&app);
 }
 
 #[tauri::command]
@@ -201,20 +202,20 @@ pub(crate) fn get_settings(app: AppHandle) -> SettingsDto {
 /// 前端每次換頁／輸入時回報：是否停在主畫面以外（失焦不收起），以及未送出的回報草稿
 #[tauri::command]
 pub(crate) fn panel_state_set(sticky: bool, draft: Option<String>) {
-    crate::tray::PANEL_STICKY.store(sticky, std::sync::atomic::Ordering::SeqCst);
-    *crate::tray::PANEL_DRAFT.lock().unwrap() = draft.filter(|d| d.len() <= 64 * 1024);
+    panel::STICKY.store(sticky, std::sync::atomic::Ordering::SeqCst);
+    *panel::DRAFT.lock().unwrap() = draft.filter(|d| d.len() <= 64 * 1024);
 }
 
 #[tauri::command]
 pub(crate) fn panel_draft_get() -> Option<String> {
-    crate::tray::PANEL_DRAFT.lock().unwrap().clone()
+    panel::DRAFT.lock().unwrap().clone()
 }
 
 /// 標題列的 ✕：收起面板（草稿留在記憶體，下次進回報頁還在）
 #[tauri::command]
 pub(crate) fn panel_close(app: AppHandle) {
     let h = app.clone();
-    let _ = app.run_on_main_thread(move || crate::tray::close_panel(&h));
+    let _ = app.run_on_main_thread(move || panel::hide(&h));
 }
 
 /// 測試用：AITOKEN_START_VIEW=settings 時，面板一開始就進設定頁

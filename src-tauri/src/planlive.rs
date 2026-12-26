@@ -3,14 +3,14 @@ use crate::model::{now_epoch, Provider};
 use crate::plan_types::{ModelShare, Sample};
 use crate::planview::{self, Inputs, Row};
 use crate::state::{zh_of, AppState};
-use crate::tray::PANEL;
+use crate::panel;
 use crate::{applog, cache, credits, history, ledger, modelusage, modelusage_cache, snapshot};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 const COALESCE_WAIT: Duration = Duration::from_millis(250);
 /// 面板關著、數字沒變也至少隔這麼久（秒）算一次：券快到期的提醒和時間有關，和數字有沒有變無關
@@ -165,8 +165,8 @@ fn recompute_inner(app: &AppHandle, changed: &[String], force: bool) {
             }
         }
     });
-    let panel_open = app.get_webview_window(PANEL).is_some();
-    // 面板沒開、沒有新記下的樣本、剛剛才算過：略過組畫面，只標記過期，等下次打開面板再補算
+    let panel_open = panel::is_awake();
+    // 面板沒開或藏著、沒有新記下的樣本、剛剛才算過：略過組畫面，只標記過期，等下次打開面板再補算
     if !force && !panel_open && rec.admitted == 0 && with_shared(|s| now - s.built_at < REBUILD_EVERY) {
         with_shared(|s| s.stale = true);
         return;
@@ -184,7 +184,7 @@ fn recompute_inner(app: &AppHandle, changed: &[String], force: bool) {
     if force || rec.admitted > 0 {
         planview::save_last_view(&dir, &built.view);
     }
-    let _ = app.emit_to(PANEL, "plan", built.view);
+    panel::emit(app, "plan", built.view);
     drop(turn);
     crate::alert::on_rows(app, &built.rows, now, zh);
     for n in notes {

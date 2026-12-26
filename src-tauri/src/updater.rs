@@ -1,18 +1,18 @@
 //! 線上更新：檢查、下載、安裝與相關指令
 use crate::model::now_epoch;
 use crate::state::AppState;
-use crate::tray::PANEL;
+use crate::panel;
 use crate::{applog, config, update};
 use std::path::PathBuf;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 pub(crate) const UPDATE_EVENT: &str = "update-state";
 pub(crate) const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub(crate) fn emit_update(app: &AppHandle) {
     let s = app.state::<AppState>().update.lock().unwrap().state.clone();
-    let _ = app.emit_to(PANEL, UPDATE_EVENT, s);
+    panel::emit(app, UPDATE_EVENT, s);
 }
 
 pub(crate) fn update_dir() -> Option<PathBuf> {
