@@ -40,6 +40,7 @@ pub(crate) fn touch(state: &AppState) {
 /// 帳號的有無、順序、名稱、顯示都以目前設定為準，不看查詢當時的，所以查詢途中改的不會被蓋回來
 fn arrange(q: &mut Quota, gate: &Gate) {
     let mut cards = std::mem::take(&mut q.snap.providers);
+    let away: Vec<Provider> = cards.iter().filter(|p| p.offline).cloned().collect();
     let order = |p: &Provider| q.cfg.accounts.iter().position(|a| a.id == p.key);
     cards.retain(|p| !p.offline && order(p).is_some());
     cards.sort_by_key(order);
@@ -52,6 +53,12 @@ fn arrange(q: &mut Quota, gate: &Gate) {
         p.refreshing = p.visible && !switched && gate.is_busy(&p.id);
     }
     q.snap.providers = with_offline(cards, q.offline, &q.cfg.offline_hidden, now_epoch());
+    // 在別的分頁使用中的帳號也要知道是不是正在用
+    for p in q.snap.providers.iter_mut().filter(|p| p.offline) {
+        if let (Some(old), Some(at)) = (away.iter().find(|o| o.key == p.key), p.as_of) {
+            p.used_at = used_at(old, p, at);
+        }
+    }
     q.snap.refreshing = !gate.idle();
 }
 
@@ -388,6 +395,19 @@ mod tests {
         // 換帳號重新算
         ask("b@example.invalid", 50.0, NOW + 9100);
         assert_eq!(used(&state), None);
+    }
+
+    #[test]
+    fn account_used_in_another_tab_counts_as_in_use() {
+        let state = test_state("hub-tab-used");
+        *state.offline.lock().unwrap() = vec![OfflineEntry { email: "b@example.invalid".into(), queried_at: NOW, windows: week(50.0, NOW + DAY), from_tab: true }];
+        touch(&state);
+        let key = format!("offline:{}", cache::offline_id("b@example.invalid"));
+        assert_eq!(card(&state, &key).used_at, None);
+        with_quota(&state, |q| (q.offline[0].queried_at, q.offline[0].windows) = (NOW + 60, week(51.0, NOW + DAY)));
+        assert_eq!(card(&state, &key).used_at, Some(NOW + 60));
+        touch(&state); // 沒有新數字：沿用
+        assert_eq!(card(&state, &key).used_at, Some(NOW + 60));
     }
 
     #[test]

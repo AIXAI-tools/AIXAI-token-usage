@@ -1,6 +1,6 @@
 [package]
 name = "aixai-token-usage"
-version = "0.2.37"
+version = "0.2.38"
 description = "AIXAI Token Usage — 系統匣額度監看小工具"
 edition = "2021"
 default-run = "aixai-token-usage"

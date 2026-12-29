@@ -16,7 +16,7 @@ function clock(at: number, now: number): string {
   return d.toDateString() === n.toDateString() ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`;
 }
 
-/** 一家（可能有好幾個帳號）合起來一個標示；換出去的、隱藏的帳號不算。沒有可標的回傳 null */
+/** 一家（可能有好幾個帳號）合起來一個標示；隱藏的、換出去又沒在用的帳號不算。沒有可標的回傳 null */
 export function freshness(providers: Provider[], id: string, now = Math.floor(Date.now() / 1000)): Freshness | null {
   const cards = providers.filter((p) => p.id === id && p.visible && !p.offline && p.reason?.key !== "agy_switched" && !NOT_FAILED.includes(p.reason?.key ?? ""));
   if (!cards.length) return null;
@@ -30,8 +30,10 @@ export function freshness(providers: Provider[], id: string, now = Math.floor(Da
     const time = oldest(failed);
     return { cls: "err", text: time ? t("fresh.err_at", { time }) : t("fresh.err"), short: t("fresh.err") };
   }
+  // 換出去的帳號若正在別的分頁使用（source＝tab），這一家也算在用
+  const using = [...cards, ...providers.filter((p) => p.id === id && p.visible && p.offline && p.source === "tab")];
   const recent = (at?: number | null) => at != null && now - at < ACTIVE_SEC;
-  if (cards.some((p) => recent(p.used_at) && recent(p.as_of))) return { cls: "live", text: t("fresh.live") };
+  if (using.some((p) => recent(p.used_at) && recent(p.as_of))) return { cls: "live", text: t("fresh.live") };
   const time = oldest(cards);
   return time ? { cls: "idle", text: t("fresh.idle", { time }) } : null;
 }

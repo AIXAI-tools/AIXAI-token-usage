@@ -187,6 +187,24 @@ pub(crate) fn samples(rows: &[Row], now: i64) -> Vec<Sample> {
         .collect()
 }
 
+/// 在別的分頁使用中的 Claude 帳號（tabstatus.rs）：時間用資料時間，閒置分頁重複送同一份就不會多記。
+/// 每週重置已過、還沒有新數字的不記（那時的 100% 是推測的）
+pub(crate) fn tab_samples(rows: &[Row], now: i64) -> Vec<Sample> {
+    rows.iter()
+        .filter(|r| r.source == "tab" && r.resets_at < now + WEEK)
+        .filter_map(|r| {
+            Some(Sample {
+                t: r.as_of?.min(now),
+                account: r.id.clone(),
+                provider: r.provider.clone(),
+                weekly_used: 100.0 - r.weekly_left,
+                weekly_resets_at: Some(r.resets_at),
+                five_used: r.five_left.map(|l| 100.0 - l),
+            })
+        })
+        .collect()
+}
+
 fn day_start(now: i64, tz: i64) -> i64 {
     (now + tz).div_euclid(DAY) * DAY - tz
 }
@@ -797,6 +815,24 @@ mod tests {
             max_refund_percent: None, refill_five_hour: true, expires_at: Some(NOW + 16 * DAY), source: "auto".into(), title: None }];
         let manual = vec![manual("full", NOW + 20 * DAY, &["a@example.com", "b@example.com"]), manual("model", NOW + 5 * HOUR, &["a@example.com", "b@example.com"])];
         (providers, emails, codex, manual)
+    }
+
+    #[test]
+    fn usage_in_other_tabs_counts_for_today() {
+        // 12-29 實例：主帳號早就用完，今天都在別的分頁用另一個帳號，「今天已用」卻是 0
+        let emails = HashMap::from([("offline:x".to_string(), "b@example.com".to_string())]);
+        let at = |t: i64, used: f64, reset: i64| {
+            let mut p = prov("claude", "offline:x", "b@example.com", "tab", vec![win(10080, used, reset, None)]);
+            (p.offline, p.as_of) = (true, Some(t));
+            vec![prov("claude", "claude:default", "a@example.com", "live", vec![win(10080, 100.0, NOW + DAY, None)]), p]
+        };
+        let inputs = |providers: &[Provider], history: &[Sample]| build(&Inputs { providers, emails: &emails, codex_credits: &[], manual: &[], history, shares: &HashMap::new(), now: NOW, tz_offset: 0 });
+        let taken = |providers: &[Provider]| tab_samples(&inputs(providers, &[]).rows, NOW);
+        let (first, last) = (taken(&at(NOW - 600, 80.0, NOW + 2 * DAY)), taken(&at(NOW - 60, 94.0, NOW + 2 * DAY)));
+        assert_eq!((last.len(), last[0].t, last[0].account.as_str(), last[0].weekly_used), (1, NOW - 60, "claude:b@example.com", 94.0)); // 只有分頁帳號，時間是資料時間
+        let view = inputs(&at(NOW - 60, 94.0, NOW + 2 * DAY), &[first, last].concat()).view;
+        assert_eq!(view["pools"][0]["used_today"], 14.0);
+        assert!(taken(&at(NOW - 600, 94.0, NOW - 60)).is_empty()); // 已過重置：100% 是推測的，不記
     }
 
     #[test]

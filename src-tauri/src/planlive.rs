@@ -165,15 +165,21 @@ fn recompute_inner(app: &AppHandle, changed: &[String], force: bool) {
             }
         }
     });
+    // 分頁帳號另存一檔：history.json 還用來判斷「那時登入的是哪個帳號」（模型用量歸戶），混進去會算錯人
+    let tabs = ledger::record(&dir.join("tab-history.json"), &planview::tab_samples(&current, now), now, cfg.tz_offset, |_, _| {});
+    let admitted = rec.admitted + tabs.admitted;
     let panel_open = panel::is_awake();
     // 面板沒開或藏著、沒有新記下的樣本、剛剛才算過：略過組畫面，只標記過期，等下次打開面板再補算
-    if !force && !panel_open && rec.admitted == 0 && with_shared(|s| now - s.built_at < REBUILD_EVERY) {
+    if !force && !panel_open && admitted == 0 && with_shared(|s| now - s.built_at < REBUILD_EVERY) {
         with_shared(|s| s.stale = true);
         return;
     }
     let show_models = cfg.model_usage && current.iter().any(|r| r.provider == "claude");
     let shares = if show_models { model_shares(&current, &rec.history) } else { HashMap::new() };
-    let built = planview::build(&Inputs { providers, emails: &emails, codex_credits: &codex_credits, manual: &manual, history: &rec.history, shares: &shares, now, tz_offset: cfg.tz_offset });
+    let mut all_history = rec.history;
+    all_history.extend(tabs.history);
+    all_history.sort_by_key(|s| s.t);
+    let built = planview::build(&Inputs { providers, emails: &emails, codex_credits: &codex_credits, manual: &manual, history: &all_history, shares: &shares, now, tz_offset: cfg.tz_offset });
     let zh = zh_of(&app.state::<AppState>().config.lock().unwrap());
     let notes = with_shared(|s| {
         s.view = Some(built.view.clone());
@@ -181,7 +187,7 @@ fn recompute_inner(app: &AppHandle, changed: &[String], force: bool) {
         s.built_at = now;
         planview::notices(&built.rows, &built.plans, &built.paces, now, zh, &mut s.notified)
     });
-    if force || rec.admitted > 0 {
+    if force || admitted > 0 {
         planview::save_last_view(&dir, &built.view);
     }
     panel::emit(app, "plan", built.view);
