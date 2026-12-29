@@ -75,6 +75,8 @@ pub struct Provider {
     /// live | local_log | cache
     pub source: Option<String>,
     pub as_of: Option<i64>,
+    /// 用量最後一次上升的時間（面板分「即時」和「閒置」用）；開程式後還沒看過上升就是 None
+    pub used_at: Option<i64>,
     pub reason: Option<Reason>,
     pub account_masked: Option<String>,
     pub account_full: Option<String>,
@@ -96,6 +98,7 @@ impl Provider {
             status: status.into(),
             source: None,
             as_of: None,
+            used_at: None,
             reason: None,
             account_masked: None,
             account_full: None,

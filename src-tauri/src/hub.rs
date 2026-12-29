@@ -55,6 +55,23 @@ fn arrange(q: &mut Quota, gate: &Gate) {
     q.snap.refreshing = !gate.idle();
 }
 
+/// 兩次數字隔超過這麼久（秒），看不出是什麼時候用的，不算「剛剛在用」
+const USED_GAP: i64 = 15 * 60;
+
+/// 有沒有哪一條額度的用量上升。重置、用券會讓數字變小，不算
+fn rose(old: &[UsageWindow], new: &[UsageWindow]) -> bool {
+    new.iter().any(|n| old.iter().any(|o| o.label == n.label && o.group == n.group && n.used_percent > o.used_percent + 0.01))
+}
+
+/// 用量最後一次上升的時間：這次有上升就是 at，沒有就沿用；換了帳號重新算
+fn used_at(old: &Provider, new: &Provider, at: i64) -> Option<i64> {
+    if old.account_full != new.account_full {
+        return None;
+    }
+    let recent = old.as_of.is_some_and(|t| at - t <= USED_GAP);
+    if recent && rose(&old.windows, &new.windows) { Some(at) } else { old.used_at }
+}
+
 /// 一個帳號這次的結果
 pub(crate) enum Reading {
     /// 不用查（隱藏中、或 agy 已換成別的帳號）：用手上的數字，附上原因
@@ -66,7 +83,7 @@ pub(crate) enum Reading {
 pub(crate) fn apply(state: &AppState, key: &str, removable: bool, reading: Reading, now: i64) -> Option<Provider> {
     with_quota(state, |q| {
         let a = q.cfg.accounts.iter().find(|a| a.id == key)?;
-        let p = match reading {
+        let mut p = match reading {
             Reading::Keep(reason) => from_cache(a, removable, q.cache, reason, now),
             Reading::Queried(f) => {
                 q.snap.updated_at = Some(now_epoch());
@@ -74,7 +91,10 @@ pub(crate) fn apply(state: &AppState, key: &str, removable: bool, reading: Readi
             }
         };
         match q.snap.providers.iter_mut().find(|x| x.key == key) {
-            Some(x) => *x = p.clone(),
+            Some(x) => {
+                p.used_at = used_at(x, &p, p.as_of.unwrap_or(now));
+                *x = p.clone();
+            }
             None => q.snap.providers.push(p.clone()),
         }
         Some(p)
@@ -124,6 +144,9 @@ pub(crate) fn apply_indirect(state: &AppState, key: &str, at: i64, windows: &[Us
             }
             p.status = "ok".into();
             p.reason = None;
+            if p.as_of.is_some_and(|t| at - t <= USED_GAP) && rose(&p.windows, &merged) {
+                p.used_at = Some(at);
+            }
             p.as_of = Some(at);
             p.windows = merged;
         }
@@ -339,6 +362,32 @@ mod tests {
         // 之後才開始的查詢：官方說變少就是變少
         apply(&state, IND, false, live("a@example.invalid", 20.0, NOW + DAY), NOW + 10);
         assert_eq!(card(&state, IND).windows[0].used_percent, 20.0);
+    }
+
+    #[test]
+    fn used_at_moves_only_when_usage_rises() {
+        let state = test_state("hub-used-at");
+        let used = |state: &AppState| card(state, IND).used_at;
+        let ask = |email: &str, v: f64, at: i64| drop(apply(&state, IND, false, live(email, v, NOW + DAY), at));
+        ask("a@example.invalid", 40.0, NOW);
+        assert_eq!(used(&state), None); // 第一次看到，不知道什麼時候用的
+        ask("a@example.invalid", 40.0, NOW + 300);
+        assert_eq!(used(&state), None);
+        ask("a@example.invalid", 41.0, NOW + 600);
+        assert_eq!(used(&state), Some(NOW + 600));
+        assert_eq!(status(&state, NOW + 650, 42.0, NOW + DAY), Verdict::Changed);
+        assert_eq!(status(&state, NOW + 700, 42.0, NOW + DAY), Verdict::Same); // 閒置分頁重寫同一份
+        assert_eq!(used(&state), Some(NOW + 650));
+        // 查失敗：沿用。用券變少：不算用
+        apply(&state, IND, false, Reading::Queried(Fetched { email: None, as_of: None, outcome: Err(Reason::new("timeout")), keep_scoped: false }), NOW + 800);
+        ask("a@example.invalid", 2.0, NOW + 900);
+        assert_eq!(used(&state), Some(NOW + 650));
+        // 隔太久才又看到上升（例如睡眠醒來）：看不出什麼時候用的
+        ask("a@example.invalid", 9.0, NOW + 9000);
+        assert_eq!(used(&state), Some(NOW + 650));
+        // 換帳號重新算
+        ask("b@example.invalid", 50.0, NOW + 9100);
+        assert_eq!(used(&state), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "aixai-token-usage"
-version = "0.2.36"
+version = "0.2.37"
 description = "AIXAI Token Usage — 系統匣額度監看小工具"
 edition = "2021"
 default-run = "aixai-token-usage"
@@ -39,3 +39,13 @@ strip = true
 lto = true
 codegen-units = 1
 opt-level = "s"
+
+# 本機測試用：改一行重編約 10～50 秒，exe 比較大。發佈一律用上面的 release，不要拿這個發佈。
+# 用法：cargo build --profile fast（TASK-059）
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 256
+incremental = true
+strip = false

@@ -1,6 +1,7 @@
 import { esc, formatRemaining } from "../util";
 import zh from "../i18n/plan.zh.json";
 import en from "../i18n/plan.en.json";
+import type { Freshness } from "./freshness";
 import type { DetailCredit, PlanView, ProviderId } from "./planTypes";
 
 const isEn = () => document.documentElement.lang.toLowerCase().startsWith("en");
@@ -388,15 +389,19 @@ function creditsSection(view: PlanView, collapsed: ReadonlySet<string>): string 
 function accountsSection(
   view: PlanView,
   expandedId: string | null,
-  collapsed: ReadonlySet<string>
+  collapsed: ReadonlySet<string>,
+  fresh: (provider: ProviderId) => Freshness | null
 ): string {
   const groups = new Map<string, PlanView["rows"]>();
   for (const row of view.rows) groups.set(row.group, [...(groups.get(row.group) ?? []), row]);
   const rows = [...groups].map(([group, items]) => {
     const closed = collapsed.has(group);
+    // 收起時位置要留給各帳號的剩餘 %，只標查不到、不寫時間
+    const mark = fresh(items[0].provider);
+    const markHtml = mark && (!closed || mark.cls === "err") ? `<span class="plan-fresh ${mark.cls}">${esc(closed && mark.short ? mark.short : mark.text)}</span>` : "";
     // 收起時標題旁列出各帳號本週剩多少
     const summary = closed ? `<span class="plan-group-sum">${items.map((r) => `${esc(r.label)} ${pct(r.weekly_left)}`).join(" · ")}</span>` : "";
-    const head = `<button type="button" class="plan-group" data-act="toggle-group" data-id="${esc(group)}" aria-expanded="${!closed}"><span>${closed ? "▸" : "▾"} ${esc(group)}</span>${summary}</button>`;
+    const head = `<button type="button" class="plan-group" data-act="toggle-group" data-id="${esc(group)}" aria-expanded="${!closed}"><span class="plan-group-title">${closed ? "▸" : "▾"} ${esc(group)}</span>${summary}${markHtml}</button>`;
     if (closed) return head;
     return `${head}${items.map((row) => {
       const expanded = row.account_id === expandedId && row.detail !== null;
@@ -414,11 +419,12 @@ export function overviewHtml(
   view: PlanView,
   expandedId: string | null,
   collapsed: ReadonlySet<string> = new Set(),
-  remindersOpen?: boolean
+  remindersOpen?: boolean,
+  fresh: (provider: ProviderId) => Freshness | null = () => null
 ): string {
   const today = todaySection(view, collapsed);
   const todoBlock = remindersSection(view, collapsed, remindersOpen);
   const creditsBlock = creditsSection(view, collapsed);
-  const accountsBlock = accountsSection(view, expandedId, collapsed);
+  const accountsBlock = accountsSection(view, expandedId, collapsed, fresh);
   return `${today}${todoBlock}${creditsBlock}${accountsBlock}`;
 }

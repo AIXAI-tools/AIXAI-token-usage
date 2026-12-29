@@ -66,6 +66,12 @@
 .plan-group-title { white-space: nowrap; }
 .plan-group.two-line .plan-group-sum { padding-left: 14px; }
 .plan-sec > .plan-group:first-child { margin-top: 0; }
+.plan-fresh { flex: none; font-weight: 400; line-height: 1; white-space: nowrap; }
+.plan-fresh::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--grey); vertical-align: 1px; }
+.plan-fresh.live::before { background: #2e9e4f; }
+.plan-fresh.busy::before { background: var(--blue); }
+.plan-fresh.err { color: var(--orange-text); }
+.plan-fresh.err::before { background: var(--orange); }
 .plan-group:hover { background: var(--hover); }
 .plan-group-sum { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .plan-group-sum b { color: var(--text); font-weight: 600; }

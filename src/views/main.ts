@@ -155,9 +155,8 @@ export function renderMain(
   }
   $("refresh").classList.toggle("spin", snapshot.refreshing);
   $("privacy").textContent = t("privacy");
-  $("updated").textContent = snapshot.refreshing && !snapshot.updated_at
-    ? t("updating")
-    : snapshot.updated_at ? t("updated", { time: hhmm(snapshot.updated_at) }) : "";
+  // 平常各家自己標新舊（freshness.ts）；第一次查完之前還沒有數字可標
+  $("updated").textContent = snapshot.refreshing && !snapshot.updated_at ? t("updating") : "";
   const seenPlatforms = new Set<string>();
   $("groups").innerHTML = snapshot.providers.filter((p) => p.visible).map((p) => {
     let hint = "";

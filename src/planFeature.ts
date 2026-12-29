@@ -3,7 +3,8 @@
 // 用 MutationObserver 接在既有畫面後面，不改 views/main.ts、views/settings.ts。
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { $, dict, esc, zhTW } from "./util";
+import { $, dict, esc, zhTW, type Provider } from "./util";
+import { freshness } from "./views/freshness";
 import { overviewHtml } from "./views/overview";
 import type { PlanView } from "./views/planTypes";
 import { creditsHtml, ct, readForm, type CreditFormState, type CreditKind } from "./views/credits";
@@ -13,6 +14,7 @@ type Deps = {
   getView: () => string;
   fit: () => void;
   render: () => void;
+  getProviders: () => Provider[];
   openSettings?: () => Promise<void>;
 };
 
@@ -113,7 +115,7 @@ function paintMain() {
     return;
   }
   const remindersOpen = resolveRemindersOpen(planView.todos ?? []);
-  groups.innerHTML = `<div class="plan-root">${overviewHtml(planView, expanded, collapsed, remindersOpen)}</div>`;
+  groups.innerHTML = `<div class="plan-root">${overviewHtml(planView, expanded, collapsed, remindersOpen, (id) => freshness(deps.getProviders(), id))}</div>`;
   deps.fit();
 }
 

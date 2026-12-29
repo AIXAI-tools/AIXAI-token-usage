@@ -23,6 +23,8 @@ export type Provider = {
   status: "ok" | "unavailable";
   source?: "live" | "local_log" | "cache" | "offline" | "tab" | "statusline" | null;
   as_of?: number | null;
+  /** 用量最後一次上升的時間；開程式後還沒看過上升就沒有 */
+  used_at?: number | null;
   reason?: Reason | null;
   account_masked?: string | null;
   account_full?: string | null;

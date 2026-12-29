@@ -416,6 +416,7 @@ const started = syncSettings().then(async () => {
 // 額度規劃：新版面板、計畫分頁、設定頁的重置券（planFeature.ts）
 const planned = startPlan({
   getView: () => view,
+  getProviders: () => snapshot.providers,
   fit,
   render,
   openSettings,
